@@ -107,4 +107,28 @@ const ev = R.explainVars(cfg, new Date('2026-12-20T15:00:00Z')); for (const k of
   // la reference del premio no depende del modo (la misma llave en la API, en el libro mayor y en la bandeja de tareas)
   assert.strictEqual(R.prizeRef('mensual', '2026-12', 'extra', null, 'u-1'), 'vip-srt-mensual-2026-12-x-u-1'); assert.strictEqual(R.prizeRef('gran', '2026-12-01_2027-01-31', 'mid', '2026-12-15', 'u1'), 'vip-srt-gran-2026-12-01_2027-01-31-m2026-12-15-u1');
   console.log('✔ 3 modos: girox con lo apostado y rollover · mijoker y manual sólo por cargas, sin rollover · manual: el premio lo carga un agente'); }
+// #264b: (M1) el ORDEN del ranking en un solo lugar: sort de Mongo, "va antes que" (tu puesto) y comparador dicen lo mismo, con empates.
+// (M2) sin stats: mínimo de fábrica $10.000 (lo guardado se respeta), desempate por total cargado; `depositsNeedBank` apagado de fábrica.
+{ const G = R.rankOrder({}), N = R.rankOrder({ noWager: true });
+  assert.deepStrictEqual(R.rankSort(G), { points: -1, wagered: -1, firstDepositAt: 1, userId: 1 }); assert.deepStrictEqual(R.rankSort(N), { points: -1, depositTotal: -1, firstDepositAt: 1, userId: 1 });
+  assert.deepStrictEqual(Object.keys(R.rankSort(G)).slice(0, 3), ['points', 'wagered', 'firstDepositAt'], 'girox: el mismo orden de BUFFALOGIROX (userId sólo lo hace total)');
+  const D = (h) => new Date('2026-12-0' + h + 'T12:00:00Z'); const rows = [];
+  for (const points of [10, 20]) for (const depositTotal of [20000, 30000]) for (const day of [1, 2]) for (const userId of ['a', 'b']) rows.push({ userId: userId + points + depositTotal + day, points, depositTotal, wagered: depositTotal * 2, firstDepositAt: D(day) });
+  rows.push({ userId: 'sinfecha', points: 10, depositTotal: 20000, wagered: 40000, firstDepositAt: null });
+  // "va antes" evaluado como lo haría Mongo ($or de igualdades + una comparación estricta)
+  const ok1 = (r, c) => Object.keys(c).every((k) => { const v = c[k], x = r[k]; if (v && typeof v === 'object' && !(v instanceof Date)) { if (x == null) return false; const xn = x instanceof Date ? x.getTime() : x, vn = (v.$gt !== undefined ? v.$gt : v.$lt); const vv = vn instanceof Date ? vn.getTime() : vn; return v.$gt !== undefined ? xn > vv : xn < vv; } if (v instanceof Date) return x instanceof Date && x.getTime() === v.getTime(); return x === v; });
+  for (const order of [G, N]) { const sorted = rows.filter((r) => r.firstDepositAt).sort(R.rankCmp(order));
+    sorted.forEach((me, i) => { const before = sorted.filter((r) => R.rankBefore(order, me).$or.some((c) => ok1(r, c))).length; assert.strictEqual(before, i, 'puesto de ' + me.userId + ': ' + (before + 1) + ' ≠ ' + (i + 1)); });
+    assert.strictEqual(new Set(sorted.map((r) => r.userId)).size, sorted.length); }
+  const srt = rows.filter((r) => r.firstDepositAt).sort(R.rankCmp(N)).map((r) => r.userId); assert.deepStrictEqual(srt.slice(0, 4), ['a20300001', 'b20300001', 'a20300002', 'b20300002'], 'sin stats: puntos ↓ total ↓ fecha ↑ id ↑: ' + srt.slice(0, 4));
+  assert.strictEqual(R.rankBefore(N, rows[rows.length - 1]).$or.length, 3, 'sin fecha de primera carga: esa comparación no se arma');
+  assert.strictEqual(R.normalize({}, { noWager: true }).mensual.dayDepositMin, R.NO_WAGER_DEPOSIT_MIN); assert.strictEqual(R.NO_WAGER_DEPOSIT_MIN, 10000); assert.strictEqual(R.normalize({}, { noWager: true }).gran.dayDepositMin, 10000);
+  assert.strictEqual(R.normalize({ mensual: { dayDepositMin: 3000 } }, { noWager: true }).mensual.dayDepositMin, 3000, 'lo que guardó el owner se respeta'); assert.strictEqual(R.normalize({ mensual: { dayDepositMin: 0 } }, { noWager: true }).mensual.dayDepositMin, 0);
+  assert.strictEqual(R.normalize({}).mensual.dayDepositMin, 2000, 'girox: el mínimo de BUFFALOGIROX'); assert.strictEqual(R.normalize({}, {}).gran.dayDepositMin, 2000);
+  assert.strictEqual(R.normalize({}).depositsNeedBank, false); assert.strictEqual(R.normalize({ depositsNeedBank: 'si' }).depositsNeedBank, false); assert.strictEqual(R.normalize({ depositsNeedBank: true }, { noWager: true }).mensual.needBank, true);
+  assert.ok(/más cargó en total/.test(R.tieText({ noWager: true })) && /apostó más/.test(R.tieText({})));
+  const nb = R.normalize({ depositsNeedBank: true }, { noWager: true, brand: '' }); const tb = R.terms(nb, 'mensual', new Date('2026-12-15T15:00:00Z')).map((y) => y.d).join(' ');
+  assert.ok(/transferencia verificada por el banco/.test(tb) && /la sala puede anular/.test(tb) && !/GANAMOS/.test(tb), 'sin marca configurada (mijoker sin BRAND_NAME): "la sala", nunca GANAMOS');
+  assert.ok(/para los hitos cuenta cada carga desde \$10\.000/.test(R.rulesText(nb.mensual).tickets) && /cargas reales de \$10\.000 o más/.test(R.extraWho(nb.mensual.extra, 'en el mes', nb.mensual)) && !/o más/.test(R.extraWho(R.normalize({}).mensual.extra, 'en el mes', R.normalize({}).mensual)));
+  console.log('✔ #264b: orden del ranking único (sort = puesto = comparador, con empates) · mínimo $10.000 sin stats · depositsNeedBank · marca neutra'); }
 console.log('✅ reglas de sorteos v2: OK · constante', c.points, 'pts /', c.tickets.total, 'tickets · pico', w.points, 'pts /', w.tickets.total, 'tickets');

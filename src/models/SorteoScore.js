@@ -22,7 +22,8 @@ const schema = new mongoose.Schema({
   ticketsMilestones: { type: Number, default: 0 },
   wagered: { type: Number, default: 0 },          // apostado bruto (stats)
   realShare: { type: Number, default: 1 },        // cargas / (cargas + bono otorgado) del período
-  deposits: { type: Number, default: 0 },         // cantidad de cargas reales en el período
+  deposits: { type: Number, default: 0 },         // cantidad de cargas reales en el período QUE CUENTAN (#264b: sin stats, sólo las de `dayDepositMin` o más)
+  depositsAll: { type: Number, default: 0 },      // #264b: todas las cargas reales del período (informativo)
   depositTotal: { type: Number, default: 0 },
   depositDays: { type: Number, default: 0 },      // días con cargas >= mínimo (gran)
   missionWeeks: { type: Number, default: 0 },
@@ -32,5 +33,6 @@ const schema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now }
 });
 schema.index({ key: 1, periodKey: 1, userId: 1 }, { unique: true });
+schema.index({ key: 1, periodKey: 1, points: -1, depositTotal: -1, firstDepositAt: 1 }); // #264b: el orden del ranking SIN stats (manual / mijoker): ver sorteosRules.rankOrder
 schema.index({ key: 1, periodKey: 1, points: -1, wagered: -1, firstDepositAt: 1 }); // #271b: mismo orden que el ranking (_sorteoSort)
 module.exports = mongoose.models['SorteoScore'] || mongoose.model('SorteoScore', schema);

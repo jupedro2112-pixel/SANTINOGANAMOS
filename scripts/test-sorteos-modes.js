@@ -1,69 +1,137 @@
-// #264 SORTEOS en los TRES MODOS de plataforma (`PLATFORM_MODE`): corre el bloque REAL de server.js (entre '// ===== #271 SORTEOS' y
-// '// ===== fin #271 SORTEOS =====') una vez por modo, con la plataforma simulada como responde cada cliente de verdad:
-//   · girox   → stats de lo apostado + creditGift con rollover (como BUFFALOGIROX).
-//   · mijoker → SIN stats (si el motor los pide, el test falla); creditGift = INCOME con libro mayor: `unknown_outcome`, `in_progress`,
-//               "una reference = un monto" (`amount_mismatch`).
-//   · manual  → SIN stats; creditGift = PlatformTask pendiente (índice único por reference; el agente la marca hecha o la rechaza).
-// Cubre por modo: MOTOR (puntos y tickets: con lo apostado sólo en girox; en los otros dos SÓLO por cargas y sin inventar juego), TEXTOS
-// (Bases / reglas / explicación dicen lo que cuenta de verdad; rollover sólo en girox; "lo carga un agente" sólo en manual) y PAGO
-// (reference fija, pago en pasos acreditado → Transaction id fijo → pagado, doble click, y lo propio de cada modo).
-const fs = require('fs'); const vm = require('vm'); const assert = require('assert');
-const R = require('../src/services/sorteos');
-const src = fs.readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
+// #264 / #264b SORTEOS en los TRES MODOS de plataforma (`PLATFORM_MODE`): corre el bloque REAL de server.js (entre '// ===== #271 SORTEOS'
+// y '// ===== fin #271 SORTEOS =====') una vez por modo. La PLATAFORMA de los modos propios de este repo es la de verdad:
+//   · manual  → `ganamosPlatformService` REAL sobre un PlatformTask en memoria (como test-ganamos-adapter.js) + el LISTENER de tareas REAL
+//               de server.js (el `if (PLATFORM_MANUAL) { … girox.setTaskListener(…) }`).
+//   · mijoker → `mijokerService` REAL sobre un PlatformOp en memoria y una Operator API falsa (como test-mijoker-adapter.js) + el listener
+//               REAL del libro mayor (`girox.setOpListener`).
+//   · girox   → plataforma simulada con stats y rollover (como BUFFALOGIROX; su cliente real lo cubre test-sorteos-server.js con mocks).
+// Cubre por modo: MOTOR (puntos y tickets; sin stats SÓLO por cargas y, #264b, sólo las de `dayDepositMin` o más cuentan para hitos /
+// SORTEO EXTRA / elegibilidad), RANKING (#264b: "tu puesto", vecinos y `rankTop` con el MISMO orden y sus desempates), `depositsNeedBank`,
+// TEXTOS y PAGO (reference fija, pasos, doble click; manual: task_write_failed, excepción del adaptador, rechazo, REABRIR; mijoker:
+// amount_mismatch, in_progress, unknown_outcome sin nota duplicada y la re-conciliación contra el historial).
+const fs = require('fs'); const vm = require('vm'); const assert = require('assert'); const path = require('path'); const Module = require('module');
+const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 const a = src.indexOf('// ===== #271 SORTEOS'); const b = src.indexOf('// ===== fin #271 SORTEOS =====');
 if (a < 0 || b < 0) throw new Error('bloque no encontrado'); const block = src.slice(a, b);
+// Los dos listeners REALES de server.js (están fuera del bloque de sorteos): se corren en el mismo contexto que el bloque.
+const sliceIf = (head, inner) => { const i = src.indexOf(head); if (i < 0) throw new Error('no encontré: ' + head); const j = src.indexOf('\n}\n', src.indexOf(inner, i)); if (j < 0) throw new Error('sin cierre: ' + head); return src.slice(i, j + 3); };
+const TASK_LISTENER_SRC = sliceIf('if (PLATFORM_MANUAL) {\n  girox.setUserIdResolver(', 'girox.setTaskListener(');
+const OP_LISTENER_SRC = sliceIf("if (typeof girox.setOpListener === 'function') {", 'girox.setOpListener(');
 
-// La plataforma simulada de cada modo (mismo contrato que giroxService / mijokerService / ganamosPlatformService).
+// ---------- modelos en memoria de los adaptadores ----------
+const TASKS = []; const OPS = []; let seq = 0; const fail = { taskCreate: 0 };
+const cl = (d) => (d ? JSON.parse(JSON.stringify(d), (k, v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? new Date(v) : v)) : null);
+const setDot = (o, k, v) => { const ps = k.split('.'); let c = o; for (let i = 0; i < ps.length - 1; i++) { if (c[ps[i]] == null || typeof c[ps[i]] !== 'object') c[ps[i]] = {}; c = c[ps[i]]; } c[ps[ps.length - 1]] = v; };
+const mm = (doc, q) => Object.entries(q || {}).every(([k, v]) => { const dv = doc[k]; if (v && typeof v === 'object' && !(v instanceof Date)) { if ('$in' in v) return v.$in.includes(dv); if ('$ne' in v) return dv !== v.$ne; if ('$gte' in v) return dv != null && new Date(dv).getTime() >= new Date(v.$gte).getTime(); } return dv === v; });
+const chain = (get) => { const c = { select: () => c, sort: () => c, limit: () => c, lean: async () => get(), then: (res, rej) => Promise.resolve().then(get).then(res, rej), catch: (f) => Promise.resolve().then(get).catch(f) }; return c; };
+const fakeModel = (store, prefix) => ({
+  async create(doc) {
+    if (prefix === 'task' && fail.taskCreate > 0) { fail.taskCreate--; throw new Error('base caída al crear la tarea'); }
+    if (store.some((t) => t.reference === doc.reference)) { const e = new Error('E11000 dup'); e.code = 11000; throw e; }
+    const t = Object.assign({ _id: prefix + (++seq), createdAt: new Date(), updatedAt: new Date() }, doc); store.push(t); return Object.assign({}, t, { toObject: () => cl(t) });
+  },
+  findOne: (q) => chain(() => cl(store.find((t) => mm(t, q)))), findById: (id) => chain(() => cl(store.find((t) => t._id === id))),
+  find: (q) => chain(() => store.filter((t) => mm(t, q)).map(cl)),
+  findOneAndUpdate: (q, u) => chain(() => { const t = store.find((x) => mm(x, q)); if (t) { for (const [k, v] of Object.entries(u.$set || {})) setDot(t, k, v); for (const [k, n] of Object.entries(u.$inc || {})) t[k] = (t[k] || 0) + n; t.updatedAt = new Date(); } return cl(t); }),
+  async updateOne(q, u) { const t = store.find((x) => mm(x, q)); if (t) for (const [k, v] of Object.entries(u.$set || {})) setDot(t, k, v); return { modifiedCount: t ? 1 : 0 }; },
+  async countDocuments(q) { return store.filter((t) => mm(t, q)).length; }
+});
+const FakeTask = fakeModel(TASKS, 'task'); const FakeOp = fakeModel(OPS, 'op');
+// ---------- Operator API falsa de mijoker (lo mínimo: usuario, transferencia, historial) ----------
+const api = { users: new Map(), history: [], calls: [], seq: 100, failNext: null, historyDown: false };
+const apiUser = (name) => { const k = String(name).toLowerCase(); if (!api.users.has(k)) api.users.set(k, { id: ++api.seq, username: String(name), status: 'ACTIVE', balance: 0, createdAt: new Date().toISOString() }); return api.users.get(k); };
+const apiItem = (u, operation, amount) => { const before = u.balance; u.balance = Math.round((before + (operation === 'INCOME' ? amount : -amount)) * 100) / 100; const it = { transactionId: 'tx' + (++api.seq), operation, amount: String(amount), balanceBefore: String(before), balanceAfter: String(u.balance), createdAt: new Date().toISOString(), fromUsername: 'agente', fromUserRole: 'AGENT', toUsername: u.username, toUserRole: 'PLAYER', userFromId: 1, userToId: u.id, subprovider: null }; api.history.push(it); return it; };
+const httpErr = (status, message) => { const e = new Error('HTTP ' + status); e.response = { status, data: { message }, headers: {} }; return e; };
+const timeoutErr = () => { const e = new Error('timeout of 20000ms exceeded'); e.code = 'ECONNABORTED'; return e; };
+async function fakeAxios(cfg) {
+  const url = cfg.url.replace('https://api.test/api/operator/v1', ''); const m = String(cfg.method).toLowerCase(); api.calls.push(m + ' ' + url);
+  if (m === 'get' && url === '/users') { const u = apiUser(cfg.params.username); return { status: 200, data: { id: u.id, username: u.username, status: u.status, email: null, createdAt: u.createdAt } }; }
+  if (m === 'get' && url === '/users/balance') { const u = apiUser(cfg.params.username); return { status: 200, data: { balance: String(u.balance), currency: 'ARS' } }; }
+  if (m === 'post' && url === '/account-transfers') {
+    const bd = cfg.data; const u = apiUser(bd.targetUserName); const f = api.failNext; api.failNext = null;
+    if (f && f.kind === '400') throw httpErr(400, 'Invalid input');
+    if (f && f.kind === 'timeout') { if (f.apply) apiItem(u, bd.operation, bd.amount); throw timeoutErr(); }
+    const it = apiItem(u, bd.operation, bd.amount); return { status: 200, data: { newBalance: it.balanceAfter } };
+  }
+  const h = url.match(/^\/users\/(\d+)\/balance-history$/);
+  if (m === 'get' && h) {
+    if (api.historyDown) throw timeoutErr();
+    const id = Number(h[1]); const pr = cfg.params; const from = new Date(pr.dateFrom).getTime(), to = new Date(pr.dateTo).getTime();
+    let items = api.history.filter((it) => it.userToId === id && new Date(it.createdAt).getTime() >= from && new Date(it.createdAt).getTime() <= to);
+    if (pr.operations) items = items.filter((it) => it.operation === pr.operations);
+    return { status: 200, data: { items: items.slice().reverse().slice(pr.offset, pr.offset + pr.limit) } };
+  }
+  throw httpErr(404, 'no route ' + m + ' ' + url);
+}
+const origLoad = Module._load;
+const stubs = { axios: fakeAxios, uuid: { v4: () => 'uuid-' + (++seq) }, mongoose: { Schema: class { constructor() {} index() {} static get Types() { return { Mixed: {} }; } }, models: {}, model: () => FakeTask } };
+Module._load = function (request, parent, isMain) {
+  if (stubs[request]) return stubs[request];
+  if (request.endsWith('utils/logger')) return { info() {}, warn() {}, error() {} };
+  if (request.endsWith('/models/PlatformTask')) return FakeTask;
+  if (request.endsWith('/models/PlatformOp')) return FakeOp;
+  return origLoad.call(this, request, parent, isMain);
+};
+process.env.MIJOKER_API_URL = 'https://api.test/'; process.env.MIJOKER_API_TOKEN = 'tok'; process.env.MIJOKER_AGENT_NAME = 'agente'; process.env.MIJOKER_IN_FLIGHT_MS = '60000';
+const realErr = console.error; console.warn = () => {}; console.error = () => {}; // los adaptadores reales loguean sus fallas (acá son a propósito)
+const R = require('../src/services/sorteos');
+const manualSvc = require('../src/services/ganamosPlatformService');
+const mijokerSvc = require('../src/services/mijokerService');
+const incomes = () => api.history.filter((it) => it.operation === 'INCOME');
+const transfers = () => api.calls.filter((c) => c.startsWith('post /account-transfers')).length;
+
+// La plataforma de cada modo. manual / mijoker: el servicio REAL (envuelto sólo para contar llamadas y poder tirar una excepción).
 function makePlatform(MODE, store) {
-  const g = { PLATFORM_MODE: MODE, MANUAL_MODE: MODE === 'manual', calls: 0, next: [], lastOpts: null };
-  g.getPlayersStatsBatch = async (names) => {
-    store.statsCalls++;
-    if (MODE !== 'girox') return { success: false, code: MODE === 'manual' ? 'manual_mode' : 'not_supported', error: 'sin stats' };
-    return { success: true, players: Object.fromEntries(names.map((n) => [n, { wagered: n === 'lalodj' ? 1200000 : 50000, bonusGranted: n === 'lalodj' ? 50000 : 0 }])) };
-  };
+  if (MODE !== 'girox') {
+    const real = MODE === 'manual' ? manualSvc : mijokerSvc;
+    const g = Object.assign({}, real, { PLATFORM_MODE: MODE, calls: 0, lastOpts: null, throwNext: false });
+    g.creditGift = async (username, amount, opts) => { g.calls++; g.lastOpts = opts; if (g.throwNext) { g.throwNext = false; throw new Error('el adaptador explotó'); } return real.creditGift(username, amount, opts); };
+    g.getPlayersStatsBatch = async (...x) => { store.statsCalls++; return real.getPlayersStatsBatch(...x); };
+    return g;
+  }
+  const g = { PLATFORM_MODE: MODE, MANUAL_MODE: false, calls: 0, next: [], lastOpts: null };
+  g.getPlayersStatsBatch = async (names) => { store.statsCalls++; return { success: true, players: Object.fromEntries(names.map((n) => [n, { wagered: n === 'lalodj' ? 1200000 : 50000, bonusGranted: n === 'lalodj' ? 50000 : 0 }])) }; };
   g.creditGift = async (username, amount, opts) => {
     g.calls++; g.lastOpts = opts; const ref = opts.reference; const forced = g.next.shift();
-    if (MODE === 'manual') { // PlatformTask: única por reference; nace pendiente (la generó el server)
-      let t = store.tasks.find((x) => x.reference === ref); const dup = !!t;
-      if (!t) { t = { _id: 'task-' + (store.tasks.length + 1), kind: 'gift', status: 'pending', source: 'server', reference: ref, username, amount, description: opts.description, flow: opts.flow || null, meta: opts.meta || {}, rolloverX: 0 }; store.tasks.push(t); }
-      return { success: true, duplicate: dup, pending: t.status === 'pending', manual: true, taskId: t._id, data: { transfer_id: t._id }, creditedAs: 'bonus', via: 'manual', rolloverApplied: 0 };
-    }
-    if (MODE === 'mijoker') { // libro mayor PlatformOp: una reference = un monto; timeout sin historial = unknown_outcome
-      const op = store.ops[ref];
-      if (op && op.status === 'done') return { success: true, duplicate: true, creditedAs: 'deposit', via: 'mijoker', rolloverApplied: 0, data: { transfer_id: op.tx } };
-      if (op && op.amount !== amount) return { success: false, code: 'amount_mismatch', retryable: false, error: 'otro monto' };
-      if (forced === 'unknown') { store.ops[ref] = { status: 'unknown', amount, credited: true }; store.credits.push({ username, amount, ref, opts }); /* salió, pero nadie lo pudo confirmar */ return { success: false, code: 'unknown_outcome', retryable: false, error: 'La plataforma no confirmó la operación' }; }
-      if (forced === 'in_progress') return { success: false, code: 'in_progress', retryable: true, error: 'en curso' };
-      if (op && op.status === 'unknown' && !op.reconciled) return { success: false, code: 'unknown_outcome', retryable: false, error: 'sigue sin confirmar' };
-      const was = op && op.credited; store.ops[ref] = { status: 'done', amount, tx: 'mj-' + ref.slice(-6) }; if (!was) store.credits.push({ username, amount, ref, opts });
-      return { success: true, duplicate: !!was, creditedAs: 'deposit', via: 'mijoker', rolloverApplied: 0, data: { transfer_id: store.ops[ref].tx } };
-    }
     if (forced === 'fail') return { success: false, error: 'timeout' };
     const dup = store.credits.some((c) => c.ref === ref); if (!dup) store.credits.push({ username, amount, ref, opts });
     return { success: true, duplicate: dup, rolloverApplied: opts.ignoreGlobalRollover ? (opts.rolloverX || 0) : 3, data: { transfer_id: 'tr-' + store.credits.length } };
   };
-  if (MODE === 'manual') g.PlatformTask = { findOne: (f) => ({ select: () => ({ lean: async () => store.tasks.find((t) => t.reference === f.reference) || null }) }) };
   return g;
 }
 
 function make(MODE) {
   function q(data) { const o = { select: () => o, sort: () => o, limit: () => o, skip: () => o, lean: () => o, catch: () => o, then: (res, rej) => Promise.resolve().then(() => (typeof data === 'function' ? data() : data)).then(res, rej) }; return o; }
-  const store = { tasks: [], ops: {}, statsCalls: 0, entries: [], scores: [], tickets: [], counters: {}, config: {}, pushes: [], notes: [], msgs: [], txs: [], credits: [], stories: [], batches: [], bank: [] };
+  TASKS.length = 0; OPS.length = 0; api.users.clear(); api.history.length = 0; api.calls.length = 0; api.failNext = null; api.historyDown = false; fail.taskCreate = 0;
+  const store = { tasks: TASKS, ops: OPS, deps: [], sysMsgs: [], statsCalls: 0, entries: [], scores: [], tickets: [], counters: {}, config: {}, pushes: [], notes: [], msgs: [], txs: [], credits: [], stories: [], batches: [], bank: [] };
   const flags = { sorteos: false, stories: false }; let cfgReadFails = false; let txFail = 0; const setTxFail = (n) => { txFail = n; };
   const users = [{ id: 'u1', username: 'lalodj', role: 'user', team: 'T1', phone: '', fcmToken: 't', fcmTokenContext: 'standalone', fcmTokens: [] }, { id: 'u2', username: 'juanperez22', role: 'user', phone: '+5491155551234', fcmToken: null, fcmTokens: [] }, { id: 'u3', username: 'nuevito', role: 'user', fcmTokens: [] }];
-  const DEPS = [{ _id: 'u1', n: 4, total: 150000, first: new Date('2026-12-10T15:00:00Z'), username: 'lalodj' }, { _id: 'u2', n: 1, total: 20000, first: new Date('2026-12-12T15:00:00Z'), username: 'juanperez22' }];
-  const DAYS = [{ _id: { u: 'u1', d: '2026-12-10' }, total: 50000 }, { _id: { u: 'u1', d: '2026-12-11' }, total: 50000 }, { _id: { u: 'u1', d: '2026-12-12' }, total: 50000 }, { _id: { u: 'u2', d: '2026-12-12' }, total: 20000 }];
-  const Transaction = { aggregate: async (pipe) => JSON.stringify(pipe).includes('$dateToString') ? DAYS : DEPS,
-    findOne: (f) => q(() => f.$or ? (store.txs.find((t) => f.$or.some((o) => (o.id && t.id === o.id) || (o['metadata.sorteoRef'] && t.metadata.sorteoRef === o['metadata.sorteoRef']))) || null) : f['metadata.sorteoRef'] ? (store.txs.find((t) => t.metadata.sorteoRef === f['metadata.sorteoRef']) || null) : (DEPS.some((d) => d._id === f.userId) ? { _id: 1 } : null)),
-    create: async (d) => { if (txFail > 0) { txFail--; throw new Error('base caída'); } if (store.txs.some((t) => t.id === d.id)) throw Object.assign(new Error('E11000 id'), { code: 11000 }); store.txs.push(d); return d; }, distinct: async () => ['u1', 'u2', 'u3'] };
+  // Cargas REALES en memoria (Transaction type deposit): el motor las agrupa de verdad ($match + $group), no con respuestas enlatadas.
+  const dep = (userId, username, amount, iso, extra) => { store.deps.push(Object.assign({ type: 'deposit', status: 'completed', userId, username, amount, timestamp: new Date(iso), description: 'Carga', metadata: {} }, extra || {})); };
+  dep('u1', 'lalodj', 50000, '2026-12-10T15:00:00Z'); dep('u1', 'lalodj', 50000, '2026-12-11T15:00:00Z'); dep('u1', 'lalodj', 25000, '2026-12-12T15:00:00Z'); dep('u1', 'lalodj', 25000, '2026-12-12T18:00:00Z');
+  dep('u2', 'juanperez22', 20000, '2026-12-12T15:00:00Z');
+  const Transaction = {
+    aggregate: async (pipe) => { const rows = store.deps.filter((t) => match(t, pipe[0].$match)); const byDay = typeof pipe[1].$group._id === 'object'; const g = new Map();
+      for (const t of rows) { const day = new Date(t.timestamp.getTime() - 3 * 3600000).toISOString().slice(0, 10); const k = byDay ? t.userId + '|' + day : t.userId;
+        if (!g.has(k)) g.set(k, byDay ? { _id: { u: t.userId, d: day }, total: 0 } : { _id: t.userId, n: 0, total: 0, first: t.timestamp, username: t.username });
+        const o = g.get(k); o.total += t.amount; if (!byDay) { o.n++; if (t.timestamp < o.first) o.first = t.timestamp; } }
+      return [...g.values()]; },
+    findOne: (f) => q(() => f.$or ? (store.txs.find((t) => f.$or.some((o) => (o.id && t.id === o.id) || (o['metadata.sorteoRef'] && t.metadata.sorteoRef === o['metadata.sorteoRef']))) || null) : f['metadata.sorteoRef'] ? (store.txs.find((t) => t.metadata.sorteoRef === f['metadata.sorteoRef']) || null) : (store.deps.some((t) => match(t, f)) ? { _id: 1 } : null)),
+    updateOne: async (f, u) => { const t = store.txs.find((x) => (f.id && x.id === f.id) || (f.transactionId && x.transactionId === f.transactionId)); if (t) for (const [k, v] of Object.entries(u.$set || {})) setDot(t, k, v); return { matchedCount: t ? 1 : 0 }; },
+    create: async (d) => { if (txFail > 0) { txFail--; throw new Error('base caída'); } if (store.txs.some((t) => t.id === d.id)) throw Object.assign(new Error('E11000 id'), { code: 11000 }); store.txs.push(d); return d; }, distinct: async (fld, f) => [...new Set(store.deps.filter((t) => match(t, f)).map((t) => t[fld]))] };
   const User = { findOne: (f) => q(() => users.find((u) => u.id === f.id) || null),
     find: (f) => q(() => users.filter((u) => (!f.id || !f.id.$in || f.id.$in.includes(u.id)) && (f.$or ? (u.isBlocked === true || (Array.isArray(u.fraudFlags) && u.fraudFlags.length > 0) || (u.role && u.role !== 'user')) : (u.role === 'user' && !u.isBlocked)))) };
   const cmp = (x, y) => (x instanceof Date || y instanceof Date ? new Date(x).getTime() - new Date(y).getTime() : (x < y ? -1 : x > y ? 1 : 0));
-  const match = (s, f) => Object.keys(f).every((k) => { const v = f[k]; if (k === '$or') return v.some((o) => match(s, o)); if (v && typeof v === 'object' && !(v instanceof Date) && !(v instanceof RegExp)) { if ('$gt' in v && !(s[k] != null && cmp(s[k], v.$gt) > 0)) return false; if ('$gte' in v && !(s[k] != null && cmp(s[k], v.$gte) >= 0)) return false; if ('$lt' in v && !(s[k] != null && cmp(s[k], v.$lt) < 0)) return false; if ('$lte' in v && !(s[k] != null && cmp(s[k], v.$lte) <= 0)) return false; if ('$ne' in v && s[k] === v.$ne) return false; if ('$in' in v && !v.$in.includes(s[k])) return false; if ('$nin' in v && v.$nin.includes(s[k])) return false; return true; } if (v instanceof RegExp) return v.test(String(s[k] || '')); return s[k] === v; });
+  // Filtro tipo Mongo: rutas con puntos, $or, comparaciones (fechas incluidas), $in/$nin/$ne (un campo ausente vale null), $not con regex.
+  const getv = (o, k) => { const x = k.split('.').reduce((acc, p2) => (acc == null ? undefined : acc[p2]), o); return x === undefined ? null : x; };
+  const match = (s, f) => Object.keys(f).every((k) => { const v = f[k]; if (k === '$or') return v.some((o) => match(s, o)); const sv = getv(s, k); if (v && typeof v === 'object' && !(v instanceof Date) && !(v instanceof RegExp)) { if ('$gt' in v && !(sv != null && cmp(sv, v.$gt) > 0)) return false; if ('$gte' in v && !(sv != null && cmp(sv, v.$gte) >= 0)) return false; if ('$lt' in v && !(sv != null && cmp(sv, v.$lt) < 0)) return false; if ('$lte' in v && !(sv != null && cmp(sv, v.$lte) <= 0)) return false; if ('$ne' in v && sv === v.$ne) return false; if ('$in' in v && !v.$in.includes(sv)) return false; if ('$nin' in v && v.$nin.includes(sv)) return false; if ('$not' in v && v.$not.test(String(sv || ''))) return false; return true; } if (v instanceof RegExp) return v.test(String(sv || '')); if (v instanceof Date) return sv != null && cmp(sv, v) === 0; return sv === v; });
+  // find() con el .sort() / .skip() / .limit() que pide el server (el orden del ranking se prueba de verdad)
+  const sorted = (get) => { let spec = null, sk = 0, lim = Infinity; const run = () => { let rows = get().slice(); if (spec) rows.sort((x, y) => { for (const [fld, dir] of Object.entries(spec)) { const c = cmp(getv(x, fld), getv(y, fld)); if (c) return c * dir; } return 0; }); return rows.slice(sk, sk + lim); };
+    const o = { select: () => o, lean: () => o, sort: (sp) => { spec = sp; return o; }, skip: (n) => { sk = n; return o; }, limit: (n) => { lim = n; return o; }, then: (res, rej) => Promise.resolve().then(run).then(res, rej), catch: (fn) => Promise.resolve().then(run).catch(fn) }; return o; };
   const SorteoEntry = { find: (f) => q(() => store.entries.filter((e) => match(e, f))), countDocuments: async (f) => store.entries.filter((e) => match(e, f)).length, distinct: async (fld, f) => store.entries.filter((e) => match(e, f)).map((e) => e[fld]),
     findOneAndUpdate: (f, u) => q(() => { let e = store.entries.find((x) => x.userId === f.userId && x.key === f.key); if (!e) { e = Object.assign({}, f, u.$setOnInsert); store.entries.push(e); } Object.assign(e, u.$set); return e; }) };
-  const SorteoScore = { find: (f) => q(() => store.scores.filter((s) => match(s, f)).sort((x, y) => y.points - x.points)), findOne: (f) => q(() => store.scores.find((s) => match(s, f)) || null), countDocuments: async (f) => store.scores.filter((s) => match(s, f)).length,
-    updateMany: (f) => q(() => { for (const s of store.scores) if (match(s, f)) { s.joined = true; s.eligible = s.deposits >= 1; } return {}; }),
+  const SorteoScore = { find: (f) => sorted(() => store.scores.filter((s) => match(s, f))), findOne: (f) => q(() => store.scores.find((s) => match(s, f)) || null), countDocuments: async (f) => store.scores.filter((s) => match(s, f)).length,
+    updateMany: (f, u) => q(() => { for (const s of store.scores) if (match(s, f)) { if (Array.isArray(u)) { s.joined = true; s.eligible = s.deposits >= 1; } else Object.assign(s, u.$set); } return {}; }),
     aggregate: async (pipe) => { const m = pipe[0].$match; const rows = store.scores.filter((s) => match(s, m)); const g = {}; for (const s of rows) { const k = String(!!s.joined); g[k] = g[k] || { _id: !!s.joined, n: 0, days: 0, deps: 0, total: 0, weeks: 0, tickets: 0 }; const o = g[k]; o.n++; o.days += s.depositDays || 0; o.deps += s.deposits || 0; o.total += s.depositTotal || 0; o.weeks += s.activeWeeks || 0; o.tickets += s.tickets || 0; } return Object.values(g).map((o) => Object.assign(o, { days: o.days / o.n, deps: o.deps / o.n, total: o.total / o.n, weeks: o.weeks / o.n, tickets: o.tickets / o.n })); },
     bulkWrite: async (ops) => { for (const op of ops) { const u = op.updateOne; let s = store.scores.find((x) => match(x, u.filter)); if (!s) { s = Object.assign({}, u.filter); store.scores.push(s); } Object.assign(s, u.update.$set); } } };
   const SorteoTicket = { countDocuments: async (f) => store.tickets.filter((t) => match(t, f)).length, find: (f) => q(() => store.tickets.filter((t) => match(t, f)).sort((x, y) => x.n - y.n)), findOne: (f) => q(() => store.tickets.find((t) => match(t, f)) || null),
@@ -112,19 +180,23 @@ function make(MODE) {
     _createNotifBatchFromBody: async (body, by) => { store.batches.push({ body, by }); return { http: 200, body: { success: true, totals: { ok: body.usernames.length, app: 0, browser: 0, none: 0 } } }; },
     logger: { info() {}, warn(m) { store.warn = m; }, error(m) { store.err = m; } },
     Transaction, User, girox, uuidv4: () => 'id-' + Math.random().toString(16).slice(2), crypto: require('crypto'), setTimeout: () => 0, setInterval: () => 0, console, Date, Math, Object, Array, JSON, Number, String, Boolean, Promise, Map, Set, RegExp, BigInt, Error, Buffer, isNaN, parseInt, parseFloat, process: { env: MODE === 'mijoker' ? { BRAND_NAME: 'MIJOKER' } : {} },
+    findUserByUsernameCI: async (n) => users.find((u) => u.username.toLowerCase() === String(n).toLowerCase()) || null, _taskKindLabel: (k) => (k === 'gift' ? 'Regalo' : k), _taskFlowLabel: (f) => f || '',
+    _sendSystemMessageToUser: async (id, username, text) => { store.sysMsgs.push({ id, username, text }); }, DailyRouletteSpin: { updateOne: () => Promise.resolve({}) }, _wrfOnTaskSettled: async () => null, _signupTaskSettled: async () => {},
     sendNotificationToUsernames: async (U, names, title, body, data) => { store.pushes.push({ names, title, body, data }); return { success: true, successCount: names.length }; }, _emitAdminOnlyChatNote: async (id, u, t) => { store.notes.push(t); } };
   vm.createContext(ctx); vm.runInContext(block, ctx);
+  if (MODE === 'manual') vm.runInContext(TASK_LISTENER_SRC, ctx); // el listener REAL de tareas (server.js)
+  if (MODE === 'mijoker') vm.runInContext(OP_LISTENER_SRC, ctx);  // el listener REAL del libro mayor (server.js)
   const call = async (key, req) => {
     const hs = routes[key]; if (!hs) throw new Error('ruta ' + key); let out = null, status = 200; const res = { json: (j) => { out = j; return res; }, status: (s) => { status = s; return res; }, set: () => res, setHeader() {}, end() {} };
     const rq = Object.assign({ params: {}, body: {}, query: {}, user: { userId: 'u1', username: 'lalodj', role: 'admin' } }, req || {});
     for (const h of hs) { let nxt = false; await h(rq, res, () => { nxt = true; }); if (!nxt) break; }
     return { status, out };
   };
-  return { ctx, store, flags, users, call, girox, setTxFail };
+  return { ctx, store, flags, users, call, girox, setTxFail, dep };
 }
 
 async function run(MODE) {
-  const { ctx, store, flags, users, call, girox, setTxFail } = make(MODE);
+  const { ctx, store, flags, users, call, girox, setTxFail, dep } = make(MODE);
   const NW = MODE !== 'girox'; const tag = '[' + MODE + ']';
   const RealDate = Date; let fixed = new RealDate('2026-12-15T15:00:00Z'); // martes 12:00 ART, día del 1er quincenal del Gran Sorteo
   ctx.Date = class extends RealDate { constructor(...x) { super(...(x.length ? x : [fixed])); } static now() { return fixed.getTime(); } };
@@ -172,12 +244,15 @@ async function run(MODE) {
     assert.ok(/día con una carga/.test(sm.rules.text.pts) && /ticket por cada día con una carga/.test(sm.rules.text.tickets), tag + ' reglas por cargas');
     assert.ok(MODE === 'manual' ? /los carga un agente en tu usuario de GANAMOS/.test(terms) && !/se acreditan en tu saldo/.test(terms) : /se acreditan en tu saldo \(se pueden retirar\)/.test(terms) && !/agente/.test(terms), tag + ' cómo se cobra:\n' + terms);
     assert.ok(new RegExp(MODE === 'manual' ? 'GANAMOS puede anular' : 'MIJOKER puede anular').test(terms), tag + ' marca de la app en las Bases');
+    assert.ok(/Empate en puntos: Gana quien más cargó en total en el período; si sigue igual, quien hizo antes su primera carga válida/.test(terms) && sm.rules.tie === R.tieText({ noWager: true }), tag + ' #264b: el desempate que se aplica de verdad');
+    assert.ok(sm.rules.dayDepositMin === 10000 && /una carga desde \$10\.000/.test(sm.rules.text.pts) && /cargas reales de \$10\.000 o más/.test(terms), tag + ' #264b: mínimo de fábrica $10.000 sin stats, dicho en reglas y Bases:\n' + terms);
   } else {
     assert.ok(/apostados con plata real/.test(sm.rules.text.pts) && /ROLLOVER x3/.test(terms) && /Los bonos no suman/.test(terms), tag + ' con stats: lo de siempre');
+    assert.ok(sm.rules.dayDepositMin === 2000 && /Gana quien apostó más con plata real/.test(terms) && !/o más en el período/.test(terms), tag + ' girox igual que BUFFALOGIROX (mínimo $2.000, desempate por lo apostado)');
   }
   r = await call('POST /api/admin/sorteos/explain', { body: { userId: 'u2' } }); assert.ok(r.out.success); const ex = store.msgs[store.msgs.length - 1];
   assert.ok(ex.o.metadata.action === 'sorteos' && !/\{\w+\}|undefined|NaN/.test(ex.content), tag + ' explicación');
-  assert.ok(NW ? !/apost|bonos no suman|rollover/i.test(ex.content) : /apostados/.test(ex.content) && /Los bonos no suman/.test(ex.content), tag + ' explicación según el modo:\n' + ex.content);
+  assert.ok(NW ? !/apost|bonos no suman|rollover/i.test(ex.content) && /Si hay empate en puntos, queda arriba quien más cargó/.test(ex.content) : /apostados/.test(ex.content) && /Los bonos no suman/.test(ex.content) && !/queda arriba quien más cargó/.test(ex.content), tag + ' explicación según el modo:\n' + ex.content);
   if (MODE === 'manual') assert.ok(/te lo carga un agente/.test(ex.content), tag + ' explicación: el EXTRA lo carga un agente');
   r = await call('GET /api/admin/sorteos'); assert.ok(r.out.env.noWager === NW && r.out.platformMode === MODE && r.out.canEdit === true, tag + ' panel: env');
   // --- QUINCENAL: huella sola (hoy) → semilla desde las 20 h y ≥12 h después
@@ -189,18 +264,28 @@ async function run(MODE) {
   const acta = () => store.config.sorteodraws[dk]; const msgs0 = store.msgs.length;
   r = await call('POST /api/admin/sorteos/:key/pay', Object.assign({}, payReq, { user: { userId: 'd', username: 'dep', role: 'depositor' } })); assert.strictEqual(r.status, 403, tag + ' pagar: sólo admin general');
   // --- PAGO, lo propio de cada modo ANTES de acreditar
-  if (MODE === 'mijoker') {
-    store.ops[ref] = { status: 'failed', amount: 123 }; r = await call('POST /api/admin/sorteos/:key/pay', payReq); // una reference = un monto
-    assert.ok(r.status === 409 && r.out.code === 'AMOUNT_MISMATCH' && !acta().paid && !acta().credited && !store.credits.length, tag + ' amount_mismatch ⇒ 409 sin acreditar: ' + JSON.stringify(r.out)); store.ops = {};
-    girox.next.push('in_progress'); r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && !acta().paid && !acta().credited, tag + ' in_progress ⇒ 409');
-    girox.next.push('unknown'); const notes0 = store.notes.length; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+  const nNotes = (re) => store.notes.filter((t) => re.test(t)).length;
+  if (MODE === 'mijoker') { // mijokerService REAL contra la API falsa
+    api.failNext = { kind: '400' }; const first = await mijokerSvc.creditGift('lalodj', 123, { reference: ref, flow: 'sorteo' }); assert.ok(!first.success && OPS.length === 1 && OPS[0].status === 'failed', tag + ' un intento viejo por otro monto quedó fallido: ' + JSON.stringify(first));
+    r = await call('POST /api/admin/sorteos/:key/pay', payReq); // una reference = un monto
+    assert.ok(r.status === 409 && r.out.code === 'AMOUNT_MISMATCH' && !/Reintentá: usa la MISMA/.test(r.out.error) && acta().payErr.u1.code === 'AMOUNT_MISMATCH' && !acta().paid && !acta().credited && !incomes().length, tag + ' amount_mismatch ⇒ 409 sin acreditar: ' + JSON.stringify(r.out)); OPS.length = 0;
+    OPS.push({ _id: 'op-vuelo', reference: ref, kind: 'gift', operation: 'INCOME', username: 'lalodj', usernameLower: 'lalodj', amount: 200000, status: 'pending', attempts: 1, startedAt: new Date(), createdAt: new Date() }); // otra instancia la está mandando
+    r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && !r.out.code && !acta().paid && !acta().credited && transfers() === 1, tag + ' in_progress ⇒ 409 sin mandar nada: ' + JSON.stringify(r.out)); OPS.length = 0;
+    // timeout CON acreditación y el historial caído ⇒ nadie sabe si salió
+    api.failNext = { kind: 'timeout', apply: true }; api.historyDown = true; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
     assert.ok(r.status === 409 && r.out.code === 'UNKNOWN_OUTCOME' && !/Reintentá: usa la MISMA/.test(r.out.error), tag + ' unknown_outcome ⇒ FRENA sin "reintentá": ' + JSON.stringify(r.out));
-    assert.ok(!acta().paid && !acta().credited && acta().payErr.u1.unknown === true && !store.txs.length && store.msgs.length === msgs0, tag + ' sin confirmar: ni acreditado, ni pagado, ni Transaction, ni aviso al cliente');
-    assert.ok(store.notes.length === notes0 + 1 && /SIN CONFIRMAR/.test(store.notes[store.notes.length - 1]), tag + ' nota de alerta al staff');
-    const c0 = girox.calls; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'UNKNOWN_OUTCOME' && girox.calls === c0 + 1 && store.credits.length === 1, tag + ' sin conciliar sigue frenado (la plataforma no manda nada de nuevo)');
-    store.ops[ref].reconciled = true; // el admin la concilió en "Operaciones plataforma": figura en el historial ⇒ hecha
+    assert.ok(!acta().paid && !acta().credited && acta().payErr.u1.unknown === true && acta().payErr.u1.code === 'UNKNOWN_OUTCOME' && !store.txs.length && store.msgs.length === msgs0 && OPS[0].status === 'unknown' && incomes().length === 1, tag + ' sin confirmar: ni acreditado, ni pagado, ni Transaction, ni aviso al cliente');
+    assert.ok(nNotes(/SIN CONFIRMAR/) === 1 && /OPERACIÓN SIN CONFIRMAR EN LA PLATAFORMA/.test(store.notes[store.notes.length - 1]), tag + ' #264b: UNA sola nota al staff (la del listener real del libro mayor): ' + JSON.stringify(store.notes));
+    const c0 = girox.calls, t0 = transfers(); r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+    assert.ok(r.status === 409 && r.out.code === 'UNKNOWN_OUTCOME' && girox.calls === c0 + 1 && transfers() === t0 && incomes().length === 1 && nNotes(/SIN CONFIRMAR/) === 1, tag + ' historial todavía caído: sigue frenado, no manda nada de nuevo y no repite la nota');
+    api.historyDown = false; // vuelve el historial: el próximo intento CONCILIA (figura ⇒ hecha) sin mandar otra transferencia
   }
-  if (MODE === 'girox') { girox.next.push('fail'); r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 502 && /MISMA referencia/.test(r.out.error) && !acta().paid && acta().payErr.u1, tag + ' falla común ⇒ 502 reintentá'); }
+  if (MODE === 'manual') { // ganamosPlatformService REAL
+    fail.taskCreate = 1; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+    assert.ok(r.status === 502 && /MISMA referencia/.test(r.out.error) && /No se pudo registrar la operación/.test(acta().payErr.u1.error) && !TASKS.length && !acta().paid && !acta().credited && !store.txs.length && store.msgs.length === msgs0, tag + ' task_write_failed ⇒ 502 reintentá, sin tarea ni marcas: ' + JSON.stringify(r.out));
+    girox.throwNext = true; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+    assert.ok(r.status === 502 && /el adaptador explotó/.test(acta().payErr.u1.error) && !TASKS.length && !acta().paid && !acta().credited && !store.txs.length, tag + ' excepción del adaptador ⇒ 502 (nunca un 500 mudo): ' + JSON.stringify(r.out));
+  }
   // --- PAGO EN PASOS (los tres modos): acreditado → Transaction con id fijo → pagado. La Transaction falla una vez.
   setTxFail(1); const c1 = girox.calls; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
   assert.ok(r.status === 502 && girox.calls === c1 + 1 && acta().credited && acta().credited.u1 && !acta().paid && !store.txs.length && store.msgs.length === msgs0, tag + ' Transaction caída ⇒ 502, "acreditado" anotado, sin "pagado" ni aviso: ' + JSON.stringify(r.out));
@@ -214,26 +299,105 @@ async function run(MODE) {
   // --- PAGO, lo propio de cada modo DESPUÉS
   if (MODE === 'girox') {
     assert.ok(store.credits.length === 1 && r.out.paid.rolloverApplied === 3 && !r.out.paid.manual && /Te acreditamos \$200\.000/.test(m) && /ROLLOVER x3/.test(m), tag + ' aviso con el rollover real: ' + m);
+    r = await call('POST /api/admin/sorteos/:key/pay-reopen', payReq); assert.strictEqual(r.status, 400, tag + ' reabrir tarea: sólo existe en manual');
   }
   if (MODE === 'mijoker') {
-    assert.ok(store.credits.length === 1 && store.credits[0].amount === 200000 && r.out.paid.rolloverApplied === 0 && !r.out.paid.manual, tag + ' UNA acreditación');
-    assert.ok(/Te acreditamos \$200\.000/.test(m) && /Ya está en tu saldo/.test(m) && !/rollover|agente|\{/i.test(m), tag + ' aviso: ' + m);
-    assert.ok(!store.txs[0].metadata.platformTaskStatus && !store.tasks.length);
+    assert.ok(incomes().length === 1 && Number(incomes()[0].amount) === 200000 && transfers() === 2 && OPS.length === 1 && OPS[0].status === 'done' && OPS[0].reconciled === true, tag + ' UNA acreditación en la plataforma (la del timeout), conciliada contra el historial: ' + JSON.stringify(OPS[0]));
+    assert.ok(r.out.paid.reconciled === true && r.out.paid.ambiguous === false && acta().credited.u1.reconciled === true && r.out.paid.rolloverApplied === 0 && !r.out.paid.manual, tag + ' #264b: `paid` dice que salió de la conciliación: ' + JSON.stringify(r.out.paid));
+    assert.ok(nNotes(/OPERACIÓN CONCILIADA/) === 1 && nNotes(/SIN CONFIRMAR/) === 1, tag + ' nota de conciliada (listener real), sin repetir la otra');
+    assert.ok(/Te acreditamos \$200\.000/.test(m) && /Ya está en tu saldo/.test(m) && !/rollover|agente|GANAMOS|\{/i.test(m), tag + ' aviso: ' + m);
+    assert.ok(!store.txs[0].metadata.platformTaskStatus && !TASKS.length);
+    r = await call('POST /api/admin/sorteos/:key/pay-reopen', payReq); assert.strictEqual(r.status, 400, tag + ' reabrir tarea: sólo existe en manual');
   }
   if (MODE === 'manual') {
-    assert.ok(store.tasks.length === 1 && !store.credits.length, tag + ' UNA tarea'); const t = store.tasks[0];
-    assert.ok(t.kind === 'gift' && t.status === 'pending' && t.reference === ref && t.flow === 'sorteo' && t.amount === 200000 && /^Premio del sorteo quincenal/.test(t.description), tag + ' tarea: ' + JSON.stringify(t));
+    const reopen = (rq) => call('POST /api/admin/sorteos/:key/pay-reopen', rq || payReq); const tx = () => store.txs[0]; const t = TASKS[0];
+    assert.ok(TASKS.length === 1 && t.kind === 'gift' && t.status === 'pending' && t.source === 'server' && t.reference === ref && t.flow === 'sorteo' && t.amount === 200000 && t.userId === 'u1' && /^Premio del sorteo quincenal/.test(t.description), tag + ' UNA tarea real: ' + JSON.stringify(t));
     assert.ok(r.out.paid.manual === true && r.out.paid.taskId === t._id && acta().credited.u1.pending === true, tag + ' "pagado" = tarea creada');
-    assert.ok(store.txs[0].transactionId === t._id && store.txs[0].metadata.platformTaskStatus === 'pending' && store.txs[0].metadata.platformTaskId === t._id, tag + ' Transaction enlazada a la tarea (el listener la actualiza por transactionId)');
-    assert.ok(/Ganaste \$200\.000/.test(m) && /un agente te lo carga en tu usuario de GANAMOS/.test(m) && !/acreditamos|Ya está en tu saldo|rollover|\{/i.test(m), tag + ' aviso honesto (todavía no está cargado): ' + m);
-    // el agente la marca HECHA ⇒ queda en el acta (el panel lo muestra)
-    t.status = 'done'; t.doneBy = 'agente1'; assert.strictEqual(await ctx._sorteoOnTaskSettled('done', t), true); assert.ok(acta().task.u1.status === 'done' && acta().task.u1.by === 'agente1', tag + ' acta: cargado por el agente');
+    assert.ok(tx().transactionId === t._id && tx().status === 'completed' && tx().metadata.platformTaskStatus === 'pending' && tx().metadata.platformTaskId === t._id, tag + ' Transaction enlazada a la tarea');
+    assert.ok(/Ganaste \$200\.000/.test(m) && /un agente te lo carga en tu usuario y te avisamos/.test(m) && !/acreditamos|Ya está en tu saldo|rollover|\{/i.test(m), tag + ' aviso honesto (todavía no está cargado), sin marca fija: ' + m);
+    assert.ok(nNotes(/PENDIENTE EN GANAMOS — Regalo de \$200\.000/) === 1, tag + ' listener real: UNA nota "pendiente" al agente: ' + JSON.stringify(store.notes));
+    r = await call('GET /api/admin/sorteos'); assert.ok(!r.out.sorteos.gran.midDraws[0].draw.task, tag + ' panel: tarea pendiente (sin marca)');
+    // el agente la RECHAZA (ruta real: settleTask → listener real → acta + Transaction)
+    let st = await manualSvc.settleTask(t._id, { status: 'rejected', by: 'agente1', note: 'no existe en GANAMOS' }); assert.ok(st.success);
+    assert.ok(acta().task.u1.status === 'rejected' && acta().task.u1.by === 'agente1' && tx().status === 'cancelled' && tx().metadata.platformTaskStatus === 'rejected' && tx().metadata.platformTaskBy === 'agente1', tag + ' #264b rechazada: acta marcada y la Transaction deja de contar como bono entregado: ' + JSON.stringify(tx()));
+    assert.ok(store.sysMsgs.length === 0, tag + ' rechazada: al cliente no se le dice "ya te cargamos"');
+    // el listener no pudo escribir el acta ⇒ el panel igual muestra el estado REAL (lo lee por la reference) y lo deja escrito
+    delete acta().task; r = await call('GET /api/admin/sorteos'); const shown = r.out.sorteos.gran.midDraws[0].draw.task;
+    assert.ok(shown && shown.u1.status === 'rejected' && shown.u1.late === true && shown.u1.note === 'no existe en GANAMOS', tag + ' #264b panel: estado de la tarea por reference: ' + JSON.stringify(shown)); await new Promise((res) => setImmediate(res)); assert.ok(acta().task && acta().task.u1.status === 'rejected', tag + ' …y queda escrito en el acta');
+    // se perdió la marca `paid` (queda `credited`): pagar NO marca pagado con la tarea rechazada
+    const paidSaved = acta().paid; delete acta().paid; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+    assert.ok(r.status === 409 && r.out.code === 'TASK_REJECTED' && /Reabrir tarea/.test(r.out.error) && acta().payErr.u1.code === 'TASK_REJECTED' && !acta().paid && TASKS.length === 1 && store.txs.length === 1, tag + ' #264b rama "ya acreditado": tarea rechazada ⇒ 409, no se marca: ' + JSON.stringify(r.out));
+    delete acta().credited; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'TASK_REJECTED' && !acta().paid && TASKS.length === 1, tag + ' sin ninguna marca: la tarea rechazada tampoco se marca');
+    // REABRIR (#264b): la MISMA tarea vuelve a pendiente; nunca otra tarea ni otra Transaction
+    r = await reopen(Object.assign({}, payReq, { user: { userId: 'd', username: 'dep', role: 'depositor' } })); assert.strictEqual(r.status, 403, tag + ' reabrir: sólo admin general');
+    const msgsB = store.msgs.length; r = await reopen();
+    assert.ok(r.status === 200 && r.out.reopened === true && r.out.needsPay === true && r.out.taskId === t._id && TASKS.length === 1 && t.status === 'pending' && t.doneBy === null && t.meta.reopenedBy === 'lalodj' && t.meta.rejectedNote === 'no existe en GANAMOS' && t.meta.rejectedBy === 'agente1' && t.meta.sorteoDk === dk, tag + ' reabierta: misma tarea, pendiente, con el rastro: ' + JSON.stringify(t));
+    assert.ok(store.txs.length === 1 && tx().status === 'completed' && tx().metadata.platformTaskStatus === 'pending' && !(acta().task && acta().task.u1) && !(acta().payErr && acta().payErr.u1) && store.msgs.length === msgsB, tag + ' reabierta: UNA Transaction (vuelve a pendiente), acta limpia, sin avisarle de nuevo al cliente');
+    assert.ok(nNotes(/PENDIENTE EN GANAMOS — Regalo de \$200\.000/) === 2, tag + ' reabierta: vuelve a la bandeja con su nota al agente');
+    r = await reopen(); assert.ok(r.status === 200 && r.out.alreadyOpen === true && r.out.reopened === false && TASKS.length === 1 && nNotes(/PENDIENTE EN GANAMOS/) === 2, tag + ' doble click en reabrir: no hace nada de nuevo');
+    r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 200 && r.out.paid.manual === true && r.out.paid.taskId === t._id && TASKS.length === 1 && store.txs.length === 1, tag + ' con la marca perdida: reabrir + mandar de nuevo ⇒ marcado sobre la MISMA tarea: ' + JSON.stringify(r.out));
+    // la rechaza otra vez; dos "reabrir" a la vez (dos pestañas / dos instancias) ⇒ una sola la reabre
+    st = await manualSvc.settleTask(t._id, { status: 'rejected', by: 'agente2', note: 'otra vez' }); assert.ok(st.success && acta().task.u1.status === 'rejected' && tx().status === 'cancelled');
+    const both = await Promise.all([reopen(), reopen()]); assert.ok(both.filter((x) => x.status === 200 && x.out.reopened).length === 1 && both.every((x) => x.status === 200 || x.status === 409) && TASKS.length === 1 && t.status === 'pending' && store.txs.length === 1, tag + ' dos reabrir a la vez: una sola: ' + JSON.stringify(both.map((x) => [x.status, x.out.reopened, x.out.alreadyOpen])));
+    const direct = await Promise.all([manualSvc.reopenTask(ref, { by: 'a' }), manualSvc.reopenTask(ref, { by: 'b' })]); assert.ok(direct.every((x) => x.success && x.alreadyOpen), tag + ' reopenTask sobre una pendiente: alreadyOpen');
+    assert.ok(acta().paid.u1.taskId === t._id && !(acta().task && acta().task.u1), tag + ' con `paid` presente reabrir no lo toca');
+    // ahora el agente la CARGA: acta hecha, Transaction completa y el aviso de siempre al cliente
+    st = await manualSvc.settleTask(t._id, { status: 'done', by: 'agente1', note: '' });
+    assert.ok(st.success && acta().task.u1.status === 'done' && acta().task.u1.by === 'agente1' && tx().status === 'completed' && tx().metadata.platformTaskStatus === 'done', tag + ' hecha: acta y Transaction');
+    assert.ok(store.sysMsgs.length === 1 && store.sysMsgs[0].id === 'u1' && /Ya te cargamos \$200\.000/.test(store.sysMsgs[0].text), tag + ' hecha: el cliente recibe "ya te cargamos" UNA vez: ' + JSON.stringify(store.sysMsgs));
+    r = await reopen(); assert.ok(r.status === 409 && r.out.code === 'ALREADY_DONE' && t.status === 'done' && TASKS.length === 1, tag + ' una tarea HECHA no se reabre');
+    r = await reopen(Object.assign({}, payReq, { body: Object.assign({}, payReq.body, { userId: 'u2' }) })); assert.strictEqual(r.status, 400, tag + ' reabrir: sólo del ganador');
     assert.strictEqual(await ctx._sorteoOnTaskSettled('done', { reference: 'vip-srt-x', meta: {} }), false, tag + ' tarea sin llave del acta: no toca nada');
-    // marca perdida + tarea RECHAZADA por el agente ⇒ NO se marca pagado (la reference es única: se resuelve a mano)
-    delete acta().paid; delete acta().credited; store.txs.length = 0; t.status = 'rejected'; t.note = 'no existe en GANAMOS';
-    r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'TASK_REJECTED' && !acta().paid && !store.txs.length && store.tasks.length === 1, tag + ' tarea rechazada ⇒ 409: ' + JSON.stringify(r.out));
+    assert.ok(paidSaved && TASKS.length === 1 && store.txs.length === 1, tag + ' de punta a punta: UNA tarea y UNA Transaction');
+  }
+  // --- #264b RANKING: "tu puesto", los vecinos y lo congelado usan el MISMO orden, con sus desempates. Más clientes en el mensual:
+  //   t3 $30.000 · t2 y t1 $20.000 (t2 cargó antes) · t5a y t5b idénticos · 20 de relleno de $15.000 · t4 doce cargas de $1.000 en un día.
+  const add = (id, username) => { users.push({ id, username, role: 'user', fcmTokens: [] }); store.entries.push({ id: 'e-' + id, userId: id, username, key: 'mensual', joinedAt: new RealDate('2026-12-02T12:00:00Z') }); };
+  add('t1', 'tomasuno'); dep('t1', 'tomasuno', 20000, '2026-12-14T10:00:00Z'); add('t2', 'tomasdos'); dep('t2', 'tomasdos', 20000, '2026-12-14T09:00:00Z');
+  add('t3', 'tomastres'); dep('t3', 'tomastres', 30000, '2026-12-14T20:00:00Z', { metadata: { movementId: 'mv-t3' } });
+  add('t5a', 'gemeloa'); dep('t5a', 'gemeloa', 20000, '2026-12-14T12:00:00Z'); add('t5b', 'gemelob'); dep('t5b', 'gemelob', 20000, '2026-12-14T12:00:00Z');
+  add('t4', 'hormiga'); for (let i = 0; i < 12; i++) dep('t4', 'hormiga', 1000, '2026-12-13T1' + (i % 10) + ':0' + (i % 6) + ':00Z');
+  for (let i = 1; i <= 20; i++) { const id = 'f' + String(i).padStart(2, '0'); add(id, 'relleno' + id); dep(id, 'relleno' + id, 15000, '2026-12-14T13:' + String(i).padStart(2, '0') + ':00Z'); }
+  for (const d0 of store.deps) if (d0.userId === 'u1') d0.metadata = { movementId: 'mv-' + d0.timestamp.getTime() }; // las de lalodj vienen del banco (para depositsNeedBank, más abajo)
+  delete store.config.srtlock_tick; r = await call('POST /api/admin/sorteos/recalc'); assert.ok(r.out.success); assert.ok(!store.config.sorteodiag.lastError, tag + ' tick con más clientes: ' + JSON.stringify(store.config.sorteodiag));
+  vm.runInContext('_sorteoPubCache.clear()', ctx);
+  const rows = store.scores.filter((x) => x.key === 'mensual' && x.periodKey === '2026-12' && x.points > 0);
+  // orden esperado, escrito ACÁ a mano (independiente de sorteosRules.rankOrder)
+  const second = NW ? 'depositTotal' : 'wagered'; const ms = (x) => new RealDate(x).getTime();
+  const expected = rows.slice().sort((x, y) => (y.points - x.points) || (y[second] - x[second]) || (ms(x.firstDepositAt) - ms(y.firstDepositAt)) || (x.userId < y.userId ? -1 : 1)).map((x) => x.userId);
+  assert.strictEqual(expected.length, 28, tag + ' 28 con puntos'); assert.deepStrictEqual(rows.slice().sort(R.rankCmp(R.rankOrder({ noWager: NW }))).map((x) => x.userId), expected, tag + ' rankCmp = el orden esperado');
+  if (NW) assert.deepStrictEqual(expected.slice(0, 7), ['u1', 't3', 'u2', 't2', 't1', 't5a', 't5b'], tag + ' sin stats: puntos ↓ · total cargado ↓ · primera carga ↑ · userId ↑: ' + expected.join(','));
+  if (NW) assert.strictEqual(expected[27], 't4', tag + ' el de las cargas de $1.000 queda último entre los de 10 pts');
+  const pubOf = async (id) => { const o = await call('GET /api/sorteos', { user: { userId: id, username: (users.find((u) => u.id === id) || {}).username, role: 'user' } }); return o.out.sorteos.find((x) => x.key === 'mensual'); };
+  const seen = new Set();
+  for (const id of expected) { const mine = await pubOf(id); assert.strictEqual(mine.me.rank, expected.indexOf(id) + 1, tag + ' #264b "tu puesto" de ' + id + ' (con empates): ' + mine.me.rank + ' ≠ ' + (expected.indexOf(id) + 1)); seen.add(mine.me.rank); }
+  assert.strictEqual(seen.size, 28, tag + ' 28 puestos DISTINTOS (antes, con empate, todos veían el mismo)');
+  { const one = await pubOf(expected[0]); assert.deepStrictEqual(one.top.map((x) => x.rank), Array.from({ length: 20 }, (_, i) => i + 1)); assert.ok(one.top[0].me && one.near.length === 0, tag + ' el top 20 sale en el mismo orden'); }
+  { const who = expected[22]; const mine = await pubOf(who); // puesto 23: fuera del top 20 ⇒ vecinos reales (2 arriba y 2 abajo)
+    assert.deepStrictEqual(mine.near.map((x) => x.rank), [21, 22, 23, 24, 25], tag + ' vecinos: puestos ' + JSON.stringify(mine.near.map((x) => x.rank))); assert.ok(mine.near[2].me && mine.near.filter((x) => x.me).length === 1, tag + ' yo en el medio de mis vecinos');
+    const nm = (id) => (users.find((u) => u.id === id) || {}).username; assert.deepStrictEqual(mine.near.map((x) => (x.me ? x.name : null)), [null, null, nm(who), null, null]);
+    assert.ok(mine.near.every((x, i) => x.me || x.name === R.mask(nm(expected[20 + i]))), tag + ' los vecinos son los de esos puestos'); }
+  { const fourth = await pubOf(expected[3]); const pts3 = rows.find((x) => x.userId === expected[2]).points, pts4 = rows.find((x) => x.userId === expected[3]).points;
+    if (pts3 === pts4) assert.ok(fourth.me.rank === 4 && fourth.me.gapTo3 === 0 && fourth.me.tieTo3 === true, tag + ' 4° empatado en puntos con el 3°: la app lo sabe (tieTo3)'); }
+  const frozen = await ctx._sorteoRankTop('mensual', '2026-12', new RealDate('2026-12-31T00:00:00Z')); assert.deepStrictEqual(Array.from(frozen, (x) => x.userId), expected.filter((id) => store.entries.some((e) => e.key === 'mensual' && e.userId === id)).slice(0, 5), tag + ' #264b lo que se congela (rankTop) = mismo orden: ' + JSON.stringify(frozen.map((x) => x.userId)));
+  // --- #264b cargas que cuentan
+  const t4 = sc('t4', 'mensual');
+  if (NW) {
+    assert.ok(t4.points === 10 && t4.deposits === 0 && t4.depositsAll === 12 && t4.depositDays === 1 && t4.eligible === false && t4.ticketsMilestones === 0 && !tks('t4', 'mensual').some((x) => x.reason === 'hito'), tag + ' sin stats: 12 cargas de $1.000 NO son "10 cargas" (ni hito, ni SORTEO EXTRA, ni elegible): ' + JSON.stringify(t4));
+    assert.ok(sc('t1', 'mensual').deposits === 1 && sc('t1', 'mensual').eligible === true && sc('u1', 'mensual').deposits === 4, tag + ' las cargas desde el mínimo cuentan');
+    assert.strictEqual(store.scores.filter((x) => x.key === 'mensual' && ctx._sorteoExtraFilter(Object.assign({ key: 'mensual' }, { extra: { minDeposits: 10 } }), '2026-12') && x.deposits >= 10).length, 0, tag + ' nadie llega al SORTEO EXTRA con cargas mínimas');
+    // depositsNeedBank: sólo cuentan las cargas vinculadas a un movimiento del banco
+    r = await call('PUT /api/admin/sorteos', { body: { config: { depositsNeedBank: true } }, user: { userId: 'd', username: 'dep', role: 'depositor' } }); assert.strictEqual(r.status, 403, tag + ' depositsNeedBank: sólo admin general');
+    r = await call('PUT /api/admin/sorteos', { body: { config: { depositsNeedBank: true } } }); assert.ok(r.out.success && r.out.config.depositsNeedBank === true);
+    delete store.config.srtlock_tick; await call('POST /api/admin/sorteos/recalc'); vm.runInContext('_sorteoPubCache.clear()', ctx);
+    const withPts = store.scores.filter((x) => x.key === 'mensual' && x.periodKey === '2026-12' && x.points > 0).map((x) => x.userId).sort();
+    assert.deepStrictEqual(withPts, ['t3', 'u1'], tag + ' depositsNeedBank: sólo puntúan los que cargaron por el banco: ' + withPts); assert.ok(sc('t1', 'mensual').points === 0 && sc('t1', 'mensual').eligible === false && sc('t1', 'mensual').deposits === 0, tag + ' …y el resto queda en 0, no con el puntaje viejo');
+    const two = await pubOf('t3'); assert.ok(two.me.rank === 2 && two.rules.needBank === true && /transferencia verificada por el banco/.test(two.rules.text.pts) && /Sólo cuentan las cargas por transferencia verificada por el banco/.test(two.terms.map((x) => x.d).join(' ')), tag + ' depositsNeedBank: puesto y textos');
+    r = await call('GET /api/sorteos', { user: { userId: 't1', username: 'tomasuno', role: 'user' } }); assert.strictEqual(r.out.sorteos[0].me.checks.deposit, false, tag + ' depositsNeedBank: sin carga por el banco no cumple "al menos una carga"');
+  } else {
+    assert.ok(t4.deposits === 12 && t4.ticketsMilestones > 0 && sc('u1', 'mensual').deposits === 4, tag + ' girox como BUFFALOGIROX: cuentan todas las cargas: ' + JSON.stringify(t4));
   }
   flags.sorteos = false; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.strictEqual(r.status, 404, tag + ' apagar de nuevo');
-  console.log('✔ ' + MODE.padEnd(7) + ' · motor: ' + (NW ? 'puntos y tickets SÓLO por cargas (0 consultas de lo apostado)' : 'puntos y tickets con lo apostado') + ' · textos según el modo · pago: ' + (MODE === 'manual' ? 'tarea para el agente (1 tarea, acta hecho/rechazada)' : MODE === 'mijoker' ? 'INCOME con reference (unknown_outcome frena; 1 acreditación)' : 'bono con rollover propio (1 acreditación)') + ' · pasos + doble click');
+  console.log('✔ ' + MODE.padEnd(7) + ' · motor: ' + (NW ? 'puntos y tickets SÓLO por cargas (0 consultas de lo apostado)' : 'puntos y tickets con lo apostado') + ' · textos según el modo · pago: ' + (MODE === 'manual' ? 'adaptador + listener REALES: tarea para el agente, rechazo, REABRIR (1 tarea, 1 Transaction)' : MODE === 'mijoker' ? 'mijokerService REAL: amount_mismatch / in_progress / unknown_outcome frenan, conciliación (1 acreditación)' : 'bono con rollover propio (1 acreditación)') + ' · ranking con empates (28 puestos distintos)' + (NW ? ' · cargas mínimas no cuentan · depositsNeedBank' : '') + ' · pasos + doble click');
 }
-(async () => { for (const mode of ['manual', 'mijoker', 'girox']) await run(mode); console.log('MODES OK'); })().catch((e) => { console.error('❌', e.stack || e.message); process.exit(1); });
+(async () => { for (const mode of ['manual', 'mijoker', 'girox']) await run(mode); console.log('MODES OK'); })().catch((e) => { realErr('❌', e.stack || e.message); process.exit(1); });

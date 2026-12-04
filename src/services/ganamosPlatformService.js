@@ -482,6 +482,33 @@ async function settleTask(taskId, { status, by, note }) {
   return { success: true, task };
 }
 
+/**
+ * #264b Reabre una tarea RECHAZADA: la MISMA tarea (misma reference) vuelve a `pending`. Atómico (rechazada → pendiente): dos
+ * llamadas a la vez ⇒ una sola la reabre; la otra recibe `alreadyOpen`. Nunca crea otra tarea. Queda anotado quién y cuándo
+ * (`meta.reopenedBy/At`) y el motivo del rechazo anterior (`meta.rejectedNote/By`). Emite 'created' (nota al agente + contador).
+ */
+async function reopenTask(reference, { by } = {}) {
+  const ref = String(reference || '');
+  const cur = ref ? await PlatformTask.findOne({ reference: ref }).lean() : null;
+  if (!cur) return { success: false, error: 'Tarea inexistente', code: 'not_found' };
+  if (cur.status === 'pending') return { success: true, task: cur, alreadyOpen: true };
+  if (cur.status === 'done') return { success: false, error: 'La tarea ya está hecha', code: 'already_done', task: cur };
+  const task = await PlatformTask.findOneAndUpdate(
+    { reference: ref, status: 'rejected' },
+    { $set: { status: 'pending', doneBy: null, doneAt: null, note: '', 'meta.reopenedBy': by || null, 'meta.reopenedAt': new Date(), 'meta.rejectedNote': String(cur.note || '').slice(0, 500), 'meta.rejectedBy': cur.doneBy || null } },
+    { new: true }
+  ).lean();
+  if (!task) {
+    const again = await PlatformTask.findOne({ reference: ref }).lean();
+    if (again && again.status === 'pending') return { success: true, task: again, alreadyOpen: true };
+    if (again && again.status === 'done') return { success: false, error: 'La tarea ya está hecha', code: 'already_done', task: again };
+    return { success: false, error: 'No se pudo reabrir la tarea', code: 'reopen_failed' };
+  }
+  logger.info(`[ganamos] tarea ${task._id} ref=${ref} REABIERTA por ${by || '?'}`);
+  await _emitTask('created', task);
+  return { success: true, task };
+}
+
 module.exports = {
   errToString,
   setCashierBalanceHook,
@@ -530,5 +557,6 @@ module.exports = {
   listTasks,
   countPending,
   settleTask,
+  reopenTask,
   PlatformTask
 };

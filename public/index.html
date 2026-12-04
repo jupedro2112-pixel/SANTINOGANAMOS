@@ -1023,10 +1023,6 @@
             <!-- Cartel de bonificación vigente (bono de carga activado por
                  una notificación). Render dinámico desde js/promobonus.js. -->
             <div id="promoBonusCard" style="display:none;"></div>
-            <!-- #264 SORTEOS: tarjetas de los sorteos. Las pinta js/sorteos.js y quedan ocultas si la función Sorteos está apagada en
-                 COMANDOS → Funciones (o no hay sorteos activos). Viven DENTRO de #homePanel: se ven en el modo "completo" (#244); el
-                 acceso que está siempre es el del menú ☰. -->
-            <div data-srt-cards id="srtHomeCards" hidden></div>
 
             <!-- Ruleta diaria: la celda vive ahora dentro del panel dorado
                  (.dash-top). -->
@@ -1044,6 +1040,12 @@
                 <button type="button" class="hpt-seg active" data-mode="refunds">🎁 Reembolsos</button>
                 <button type="button" class="hpt-seg" data-mode="closed">▲ Menú cerrado</button>
             </div>
+
+            <!-- #264 / #264b SORTEOS: tarjetas de los sorteos. Las pinta js/sorteos.js y quedan ocultas si la función Sorteos está apagada
+                 en COMANDOS → Funciones (o no hay sorteos activos). Viven FUERA de #homePanel (como el reembolso semanal): se ven en
+                 el modo por defecto "reembolsos" y en "completo"; con "Menú cerrado" se ocultan (regla de abajo). -->
+            <style>body.home-mode-closed #srtHomeCards { display:none !important; }</style>
+            <div data-srt-cards id="srtHomeCards" hidden></div>
 
             <!-- #217 REEMBOLSO SEMANAL (el único de GANAMOS): barra SIEMPRE visible arriba del
                  chat, FUERA de #homePanel (sigue aunque se oculte el menú). Marca "$0 para

@@ -239,7 +239,11 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   (los textos salen de `sorteosRules` con el `env`, no hardcodear). Un premio en plata se paga SOLO por `POST /api/admin/sorteos/:key/pay`
   (reference fija `vip-srt-…`, pasos `credited` → Transaction `srt-<ref>` → `paid`); en manual `paid` = tarea creada para el agente
   (`task.<userId>` dice si la cargó o la rechazó); `unknown_outcome` / `amount_mismatch` FRENAN sin "reintentá". No escribir
-  `Config['sorteodraws']` entero. No borrar los marcadores `// ===== #271 SORTEOS` del bloque. Tests:
+  `Config['sorteodraws']` entero. No borrar los marcadores `// ===== #271 SORTEOS` del bloque. **Orden del ranking en UN lugar
+  (#264b):** `sorteosRules.rankOrder(env)` alimenta el sort, "tu puesto" y lo congelado; un desempate nuevo va ahí. Sin stats una
+  carga cuenta desde `dayDepositMin` ($10.000 de fábrica) y `depositsNeedBank` exige `metadata.movementId` (`_sorteoDepMatch`). Tarea
+  rechazada = `pay-reopen` sobre la MISMA tarea (`girox.reopenTask`), nunca otra reference. **No cambiar `PLATFORM_MODE` con un
+  período en curso o premios sin pagar.** Tests:
   `node scripts/test-sorteos-{rules,server,modes,front}.js`. Detalle en ARCHITECTURE "Sorteos".
 - **Lotes con % (#198, réplica #172/#173 del gemelo, 2026-09-29):** el % de un lote lo
   aplica el SISTEMA en la carga (manual y hgcash) vía `_pendingBonusFor` con el

@@ -2177,17 +2177,31 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
   (idempotente por índice único). Publica huellas y revela semillas en sus ventanas.
 - **Modo de plataforma (`_sorteoEnv()` = `{ noWager: PLATFORM_NO_STATS, noRollover: PLATFORM_NO_ROLLOVER, manualPay: PLATFORM_MANUAL, brand }`):**
   - `noWager` (manual, mijoker): puntos y tickets SÓLO por cargas; `_sorteoStats` no llama a la plataforma; textos sin "apostado".
+    #264b: una carga cuenta para `deposits` (hitos, mínimo del SORTEO EXTRA, elegibilidad) sólo si es de `dayDepositMin` o más (de
+    fábrica $10.000 sin stats; `depositsAll` = todas); quien queda sin cargas que cuenten pasa a 0 puntos.
   - `noRollover` (manual, mijoker): `payout.rolloverX` = 0 siempre; el panel esconde el campo; textos sin "rollover".
   - `manualPay` (manual): pagar = `girox.creditGift` ⇒ PlatformTask (`flow: 'sorteo'`, `meta.sorteoDk/sorteoUserId`); el listener de
     tareas llama a `_sorteoOnTaskSettled` y deja `task.<userId>` en el acta.
   - El `env` viaja a la PWA (`GET /api/sorteos` → `env`, `rules.noWager`) y al panel (`GET /api/admin/sorteos` → `env`, `platformMode`).
+- **Orden del ranking (#264b) — UN solo lugar:** `sorteosRules.rankOrder(env)` → `_sorteoOrder` / `_sorteoSort` (todos los `.sort()`),
+  `rankBefore` ("tu puesto" en `_sorteoRankOf`), `rankTop` (lo congelado) y `rankCmp` (tests). Con stats: puntos ↓ · apostado ↓ ·
+  1ª carga ↑ · userId ↑. Sin stats: puntos ↓ · total cargado ↓ · 1ª carga válida ↑ · userId ↑. Un desempate nuevo se agrega AHÍ (y el
+  texto en `tieText`), nunca en una consulta suelta: si el puesto y el orden usan criterios distintos, con empates todos ven "#1".
+- **`depositsNeedBank` (#264b, apagado de fábrica):** `_sorteoDepMatch(cfg)` suma `metadata.movementId` al filtro de cargas (motor,
+  requisito "una carga" del GET y de la inscripción). Protege de cargas inventadas por un agente.
+- **Tarea rechazada (manual, #264b):** el listener deja `task.<userId>` y la Transaction `srt-<ref>` en `cancelled`
+  (`_sorteoPrizeTxState`); `POST …/:key/pay-reopen` → `girox.reopenTask(ref)` devuelve la MISMA tarea a `pending` (atómico), limpia
+  la marca y la Transaction vuelve a `completed`. `_sorteoTasksFill` hace que el GET del panel lea el estado por reference si el acta
+  no lo tiene. Nunca crear otra tarea ni otra reference para el mismo premio.
+- **⚠️ Regla de operación:** no cambiar `PLATFORM_MODE` con un período en curso o con premios sin pagar: cambian el orden del ranking,
+  qué carga cuenta, los textos publicados y el camino del pago (una reference usada en un modo no figura en el libro del otro).
 - **Pago de premios en plata** (`POST /api/admin/sorteos/:key/pay`, sólo `role === 'admin'`): reference fija `vip-srt-…`; pasos
   `credited` → Transaction `srt-<ref>` (type `bonus`, `metadata.source: 'sorteo_prize'`) → `paid` (update condicional) → aviso
   `/sys_sorteo_paid`. Resultados que FRENAN sin "reintentá": `unknown_outcome` (409 `UNKNOWN_OUTCOME`, `payErr.unknown`),
   `amount_mismatch` (409), tarea rechazada (409 `TASK_REJECTED`). Falla común ⇒ 502 "reintentá: usa la misma referencia".
 - **Rutas:** cliente `GET /api/sorteos`, `POST /api/sorteos/:key/join`, `GET /api/sorteos/:key/frozen`, `GET /api/sorteos/img/:id`;
   admin `GET|PUT /api/admin/sorteos`, `…/recalc`, `…/stats`, `…/explain`, `…/prize-image`, `…/:key/tickets`, `…/:key/draw/:step`,
-  `…/:key/draw-extra`, `…/:key/pay`, `…/:key/reactivate`.
+  `…/:key/draw-extra`, `…/:key/pay`, `…/:key/pay-reopen` (manual), `…/:key/reactivate`.
 - **Comandos:** `/sys_sorteo_explain`, `/sys_sorteo_paid`, `/sys_sorteo_winner`, `/sys_sorteo_nudge` (defaults distintos por modo: en manual el pago dice
   que lo carga un agente). **Lotes:** `NotifBatch.link` (`/?open=sorteos`) abre el sorteo desde la push.
 - **Trampas:** no escribir `Config['sorteodraws']` entero; no pagar un premio por otro camino que la ruta (la reference es la garantía);

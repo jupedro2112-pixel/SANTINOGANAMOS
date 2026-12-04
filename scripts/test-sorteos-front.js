@@ -56,6 +56,11 @@ const tick = () => new Promise((r) => setImmediate(r));
   must(hMj, 'Se acreditan en tu saldo'); if (/agente/.test(hMj)) throw new Error('mijoker: no hay agente que cargue');
   must(hMan, 'Te los carga un agente en tu usuario'); if (/Se acreditan en tu saldo/.test(hMan)) throw new Error('manual: el premio no se acredita solo');
   console.log('✔ 3 modos: girox con lo apostado · mijoker y manual sólo por cargas · manual "lo carga un agente"');
+  // --- #264b: empatado en puntos con el 3° (atrás por el desempate) ⇒ lo dice; el desempate real y "sólo cargas del banco" se ven
+  { sample.sorteos.forEach((x) => { x.rules = Object.assign({}, x.rules, { tie: 'Gana quien más cargó en total en el período; si sigue igual, quien hizo antes su primera carga válida del período.', needBank: true }); x.me = Object.assign({}, x.me, { joined: true, rank: 4, points: 10, gapTo3: 0, tieTo3: true }); });
+    await S.load(); S.open('mensual'); const h = mk('srtBody').innerHTML; S.close(); await tick(); await tick();
+    must(h, 'empatado en puntos', 'Empate en puntos:', 'Gana quien más cargó en total', 'transferencia verificada por el banco'); if (/Te faltan <b>0/.test(h)) throw new Error('"te faltan 0 pts" con empate');
+    console.log('✔ #264b: empate con el 3°, desempate y cargas del banco a la vista'); }
   // --- se apaga con la app abierta: desaparece todo
   serverOff = true; await S.load(); if (menuBtn.style.display !== 'none' || cardsBox.hidden !== true || document.documentElement.classList.contains('srt-on')) throw new Error('al apagar no se escondió');
   console.log('FRONT OK · fetch:', fetchCalls.length);

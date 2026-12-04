@@ -12992,7 +12992,7 @@ async function initializeData() {
     },
     // #264 SORTEOS (sólo se usan con la función Sorteos prendida en COMANDOS → Funciones). Los textos de fábrica salen según el modo de
     // plataforma (sin stats no nombran lo apostado; en manual el premio "lo carga un agente"; {rollover} sólo existe con girox).
-    { name: '/sys_sorteo_explain', description: 'Sorteos → "🏆 Explicación del sorteo" que manda Soporte desde el chat (botón del panel). Variables (de la config de Sorteos): {mensual}, {gran} (una línea por sorteo con fechas y premios), {puntos}, {tickets}, {bonos}, {pts}, {ptsper}, {requisitos}, {extra} (SORTEO EXTRA), {pago}.', type: 'message', response: SORTEO_EXPLAIN_DEFAULT },
+    { name: '/sys_sorteo_explain', description: 'Sorteos → "🏆 Explicación del sorteo" que manda Soporte desde el chat (botón del panel). Variables (de la config de Sorteos): {mensual}, {gran} (una línea por sorteo con fechas y premios), {puntos}, {tickets}, {bonos}, {desempate}, {pts}, {ptsper}, {requisitos}, {extra} (SORTEO EXTRA), {pago}.', type: 'message', response: SORTEO_EXPLAIN_DEFAULT },
     { name: '/sys_sorteo_winner', description: 'Sorteos → push al GANADOR de un sorteo (1° premio, quincenal o SORTEO EXTRA). Variables: {premio}, {ticket}. Vacío = no se manda la push.', type: 'message', response: SORTEO_WINNER_DEFAULT },
     { name: '/sys_sorteo_paid', description: PLATFORM_MANUAL
       ? 'Sorteos → mensaje + push al cliente cuando el admin manda a CARGAR su premio en plata (SORTEO EXTRA o quincenal): queda como tarea para el agente, que lo carga a mano (después recibe el aviso de siempre de "ya te cargamos"). Variables: {monto}, {sorteo}.'
@@ -29027,7 +29027,7 @@ const SorteoCounter = require('./src/models/SorteoCounter');
 const SorteoImage = require('./src/models/SorteoImage');
 const sorteosRules = require('./src/services/sorteos');
 // #264: capacidades del modo de plataforma para las reglas, los textos y el pago (la marca se lee en cada llamada: BRAND_NAME puede venir de SSM).
-function _sorteoEnv() { return sorteosRules.envOf({ noWager: PLATFORM_NO_STATS, noRollover: PLATFORM_NO_ROLLOVER, manualPay: PLATFORM_MANUAL, brand: process.env.BRAND_NAME || 'GANAMOS' }); }
+function _sorteoEnv() { return sorteosRules.envOf({ noWager: PLATFORM_NO_STATS, noRollover: PLATFORM_NO_ROLLOVER, manualPay: PLATFORM_MANUAL, brand: process.env.BRAND_NAME || (PLATFORM_MANUAL ? 'GANAMOS' : '') }); } // #264b: sin BRAND_NAME sólo el modo manual ES GANAMOS; en los otros las Bases dicen "la sala"
 const SORTEO_KEYS = ['mensual', 'gran'];
 const SORTEO_REAL_DEP = { type: 'deposit', status: { $nin: ['failed', 'cancelled'] }, 'metadata.source': { $nin: ['install_bonus', 'welcome_gift', 'welcome_code', 'payout_refund'] }, 'metadata.platformTaskStatus': { $ne: 'rejected' }, description: { $not: /PRUEBA/i } }; // #264: una carga cuya tarea rechazó el agente (modo manual) no cuenta
 const SORTEO_WEEK_DAYS = 7; // #1039: la cuenta tiene que tener al menos 7 días para anotarse (seguridad)
@@ -29039,11 +29039,11 @@ const SORTEO_ACTIVATED_KEY = 'sorteoactivated'; // #271c: { <sorteo>: ISO } prim
 const SORTEO_OFF = { error: 'Sorteos está apagado (COMANDOS → Funciones).', code: 'FEATURE_OFF' };
 const SORTEO_WINNER_DEFAULT = 'Salió tu número: ganaste {premio}. Te escribimos por el chat de la app para coordinar la entrega. 🍀';
 // #264: el texto de fábrica dice lo que pasa de verdad en cada modo (manual: lo carga un agente · sin rollover: no se nombra).
-const SORTEO_PAID_DEFAULT = PLATFORM_MANUAL ? '🎉 ¡Felicitaciones! Ganaste {monto} del {sorteo}. En unos minutos un agente te lo carga en tu usuario de GANAMOS y te avisamos por acá. ¡Suerte! 🍀'
+const SORTEO_PAID_DEFAULT = PLATFORM_MANUAL ? '🎉 ¡Felicitaciones! Ganaste {monto} del {sorteo}. En unos minutos un agente te lo carga en tu usuario y te avisamos por acá. ¡Suerte! 🍀' // #264b: sin marca fija en el texto
   : (PLATFORM_NO_ROLLOVER ? '🎉 ¡Felicitaciones! Te acreditamos {monto} del {sorteo}. Ya está en tu saldo. ¡Suerte! 🍀' : '🎉 ¡Felicitaciones! Te acreditamos {monto} del {sorteo}. Ya está en tu saldo.{rollover} ¡Suerte! 🍀');
 const SORTEO_PAY_HINT = PLATFORM_MANUAL ? ' Queda como tarea en "Pendientes GANAMOS": el agente lo carga a mano.' : '';
 const SORTEO_NUDGE_DEFAULT = (PLATFORM_NO_STATS ? 'Cargás' : 'Jugás') + ' pero todavía no estás anotado. Anotate gratis en 1 toque y entrá al sorteo del {premio}.';
-const SORTEO_EXPLAIN_DEFAULT = '🏆 Te explico los SORTEOS en corto:\n\n{mensual}\n\n{gran}\n\n🧮 Puntos (ranking, 2° y 3° premio): {puntos}.{bonos}\n\n🎟️ Tickets (1° premio): {tickets}. Cada ticket es un número a tu nombre que ves en "Mis tickets"; al cierre publicamos la huella del sorteo y el día del sorteo la semilla: cualquiera puede verificar el ganador.\n\nTodo se actualiza cada hora y ves tu puesto, tus puntos y tus tickets en vivo, con los demás nombres tapados.\n\n📝 Para participar tenés que anotarte desde la app ({requisitos}). Son dos sorteos separados: te anotás en cada uno.\n\n{extra}💵 Los premios se cobran {pago}, al titular de la cuenta.\n\n👉 Tocá el botón de abajo para ver los premios, el ranking y anotarte. ¡Suerte! 🍀';
+const SORTEO_EXPLAIN_DEFAULT = '🏆 Te explico los SORTEOS en corto:\n\n{mensual}\n\n{gran}\n\n🧮 Puntos (ranking, 2° y 3° premio): {puntos}.{bonos}{desempate}\n\n🎟️ Tickets (1° premio): {tickets}. Cada ticket es un número a tu nombre que ves en "Mis tickets"; al cierre publicamos la huella del sorteo y el día del sorteo la semilla: cualquiera puede verificar el ganador.\n\nTodo se actualiza cada hora y ves tu puesto, tus puntos y tus tickets en vivo, con los demás nombres tapados.\n\n📝 Para participar tenés que anotarte desde la app ({requisitos}). Son dos sorteos separados: te anotás en cada uno.\n\n{extra}💵 Los premios se cobran {pago}, al titular de la cuenta.\n\n👉 Tocá el botón de abajo para ver los premios, el ranking y anotarte. ¡Suerte! 🍀';
 async function _sorteosOn() { try { return await featureFlags.isOn('sorteos'); } catch (_) { return false; } }
 const _sorteoGate = async (req, res, next) => {
   try { if (!(await _sorteosOn())) return res.status(404).json(SORTEO_OFF); next(); }
@@ -29195,7 +29195,14 @@ async function _sorteoEligibleTickets(key, periodKey, joinedBy) {
   const why = await _sorteoBadWhy(holders); const names = new Map(tks.map((t) => [t.userId, t.username]));
   return { total: tks.length, list: tks.filter((t) => joined.has(t.userId) && !why.has(t.userId)).map((t) => t.n).sort((a, b) => a - b), excluded: _sorteoExcludedList(why, names), excludedCount: why.size };
 }
-const _sorteoSort = { points: -1, wagered: -1, firstDepositAt: 1 };
+// #264b (M1/M2): el ORDEN del ranking sale de UN lugar (`sorteosRules.rankOrder`, según el modo): lo usan todos los `.sort()` de abajo, el
+// "tu puesto" (`_sorteoRankOf`) y lo congelado en `rankTop`. Con stats: puntos ↓ · apostado ↓ · 1ª carga ↑ · userId ↑. Sin stats
+// (manual / mijoker): puntos ↓ · total cargado ↓ · 1ª carga válida ↑ · userId ↑.
+const _sorteoOrder = sorteosRules.rankOrder(_sorteoEnv());
+const _sorteoSort = sorteosRules.rankSort(_sorteoOrder);
+// #264b (M2/M4): qué carga CUENTA. Con `depositsNeedBank` sólo las vinculadas a un movimiento del banco (`metadata.movementId`: lo dejan
+// hgcashAutoCarga, la carga manual sobre una transferencia y el vínculo posterior desde la bandeja) — protege de cargas inventadas por un agente.
+function _sorteoDepMatch(cfg) { return cfg && cfg.depositsNeedBank ? Object.assign({}, SORTEO_REAL_DEP, { 'metadata.movementId': { $nin: [null, ''] } }) : SORTEO_REAL_DEP; }
 // Candidatos al 2° y 3° (congelados al publicar la huella del 1° premio): anotados hasta el cierre, con carga, sin cuentas excluidas.
 // #271c: PRIMERO los anotados (hasta el corte) y recién ahí el ranking entre ellos, de a páginas, hasta juntar 5 sin cuentas excluidas.
 async function _sorteoRankTop(key, periodKey, joinedBy) {
@@ -29316,17 +29323,29 @@ async function _sorteoTickOne(cfg, key, now, p, owner) {
     if ((main && main.seedHash) || now - p.end > 3 * sorteosRules.DAY) { await _sorteoDrawsAuto(cfg, key, p, now).catch((e) => logger.warn('[sorteos] sorteo auto ' + key + ': ' + e.message)); return { skipped: 'cerrado', period: p.periodKey }; }
   }
   const t0 = Date.now(); const until = new Date(Math.min(now.getTime(), p.end.getTime())); const today = sorteosRules.artDay(until);
-  const range = { timestamp: { $gte: p.start, $lte: until } };
+  const range = { timestamp: { $gte: p.start, $lte: until } }; const depM = _sorteoDepMatch(cfg);
   const [deps, dayAgg, entries, prevScores, tkAgg] = await Promise.all([
-    Transaction.aggregate([{ $match: Object.assign({}, SORTEO_REAL_DEP, range) }, { $group: { _id: '$userId', n: { $sum: 1 }, total: { $sum: '$amount' }, first: { $min: '$timestamp' }, username: { $first: '$username' } } }]),
-    Transaction.aggregate([{ $match: Object.assign({}, SORTEO_REAL_DEP, range) }, { $group: { _id: { u: '$userId', d: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: '-03:00' } } }, total: { $sum: '$amount' } } }]),
+    Transaction.aggregate([{ $match: Object.assign({}, depM, range) }, { $group: { _id: '$userId', n: { $sum: 1 }, total: { $sum: '$amount' }, first: { $min: '$timestamp' }, username: { $first: '$username' } } }]),
+    Transaction.aggregate([{ $match: Object.assign({}, depM, range) }, { $group: { _id: { u: '$userId', d: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: '-03:00' } } }, total: { $sum: '$amount' } } }]),
     SorteoEntry.find({ key, joinedAt: { $lte: until } }).select('userId').lean(), // #271b: anotado = antes del cierre (después no cuenta para ese período)
-    SorteoScore.find({ key, periodKey: p.periodKey }).select('userId cum').lean(),
+    SorteoScore.find({ key, periodKey: p.periodKey }).select('userId cum points deposits').lean(),
     SorteoTicket.aggregate([{ $match: { key, periodKey: p.periodKey } }, { $group: { _id: { u: '$userId', r: '$reason' }, n: { $sum: 1 } } }])
   ]);
   const cands = deps.filter((d) => d._id && d.username);
+  // #264b: quien ya NO tiene ninguna carga que cuente (se prendió `depositsNeedBank`, o el agente rechazó la tarea de su única carga en
+  // manual) no puede quedar en el ranking con el puntaje viejo: se pone en 0 y deja de ser elegible. Los tickets YA emitidos no se
+  // retiran (nunca bajan). Con stats y sin `depositsNeedBank` (girox como BUFFALOGIROX) no se toca nada.
+  if (_sorteoEnv().noWager || cfg.depositsNeedBank) {
+    const has = new Set(cands.map((d) => d._id)); const gone = prevScores.filter((x) => !has.has(x.userId) && ((Number(x.points) || 0) > 0 || (Number(x.deposits) || 0) > 0)).map((x) => x.userId);
+    if (gone.length) await SorteoScore.updateMany({ key, periodKey: p.periodKey, userId: { $in: gone } }, { $set: { points: 0, basePts: 0, dayPts: 0, weekPts: 0, missionPts: 0, deposits: 0, depositsAll: 0, depositTotal: 0, depositDays: 0, eligible: false, updatedAt: now } }).catch((e) => logger.warn('[sorteos] puntajes sin cargas ' + key + ': ' + e.message));
+  }
   if (!cands.length) { await _sorteoDrawsAuto(cfg, key, p, now).catch(() => {}); return { candidates: 0, scored: 0, ms: Date.now() - t0, period: p.periodKey }; }
   const noWager = _sorteoEnv().noWager; const stats = await _sorteoStats(cands.map((d) => d.username), p.start, until);
+  // #264b (M2): sin stats TODO sale de las cargas ⇒ una carga cuenta para `deposits` (hito de 10 cargas, 1ª carga, mínimo del SORTEO
+  // EXTRA, elegibilidad) sólo si es de `dayDepositMin` o más; la "primera carga" del desempate es la primera que cuenta. Con stats
+  // (girox) queda como en BUFFALOGIROX: cuentan todas.
+  const minDep = noWager ? Math.max(0, Number(s.dayDepositMin) || 0) : 0; let qual = null;
+  if (minDep > 0) { qual = new Map(); for (const x of await Transaction.aggregate([{ $match: Object.assign({}, depM, range, { amount: { $gte: minDep } }) }, { $group: { _id: '$userId', n: { $sum: 1 }, first: { $min: '$timestamp' } } }])) qual.set(x._id, x); }
   await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
   const depDays = new Map(); for (const x of dayAgg) { const u = x._id && x._id.u; if (!u) continue; if (!depDays.has(u)) depDays.set(u, {}); depDays.get(u)[x._id.d] = (depDays.get(u)[x._id.d] || 0) + (Number(x.total) || 0); }
   const have = new Map(); for (const x of tkAgg) { const u = x._id && x._id.u; if (!u) continue; if (!have.has(u)) have.set(u, { juego: 0, dia: 0, hito: 0 }); have.get(u)[x._id.r] = (have.get(u)[x._id.r] || 0) + (Number(x.n) || 0); }
@@ -29336,13 +29355,14 @@ async function _sorteoTickOne(cfg, key, now, p, owner) {
   for (const d of cands) {
     if (++i % 200 === 0) await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
     const st = stats[d.username] || { wagered: 0, bonusGranted: 0 }; const old = prev.get(d._id) || {};
+    const qd = qual ? qual.get(d._id) : null; const nDep = qual ? ((qd && qd.n) || 0) : d.n; const firstAt = (qd && qd.first) || d.first; // #264b
     // apuesta POR DÍA: diferencia entre los acumulados de la plataforma guardados cada día. #264: sin stats (manual / mijoker) no hay
     // acumulados: `cum` queda vacío y los días salen sólo de las cargas.
     const cum = noWager ? {} : Object.assign({}, (old.cum && typeof old.cum === 'object') ? old.cum : {}); if (!noWager) cum[today] = Math.max(Number(cum[today]) || 0, Math.round(Number(st.wagered) || 0));
     const days = {}; let last = 0;
     for (const k2 of Object.keys(cum).sort()) { const v = Math.max(0, Number(cum[k2]) || 0); days[k2] = { wag: Math.max(0, v - last), dep: 0 }; last = Math.max(last, v); }
     const dd = depDays.get(d._id) || {}; for (const k2 of Object.keys(dd)) { days[k2] = days[k2] || { wag: 0, dep: 0 }; days[k2].dep = dd[k2]; }
-    const pts = sorteosRules.computePoints(s, { days, depositTotal: d.total, bonusGranted: st.bonusGranted, deposits: d.n, missionWeeks: 0, weeksElapsed });
+    const pts = sorteosRules.computePoints(s, { days, depositTotal: d.total, bonusGranted: st.bonusGranted, deposits: nDep, missionWeeks: 0, weeksElapsed });
     // tickets: nunca bajan; se emite la diferencia contra lo que DE VERDAD está emitido (SorteoTicket)
     const h = have.get(d._id) || { juego: 0, dia: 0, hito: 0 }; const hadTotal = h.juego + h.dia + h.hito;
     const reasons = []; for (const [cat, r] of [['play', 'juego'], ['days', 'dia'], ['milestones', 'hito']]) { const delta = Math.max(0, pts.tickets[cat] - h[r]); for (let j = 0; j < delta; j++) reasons.push(r); }
@@ -29353,8 +29373,8 @@ async function _sorteoTickOne(cfg, key, now, p, owner) {
     }
     const isJ = joined.has(d._id);
     ops.push({ updateOne: { filter: { key, periodKey: p.periodKey, userId: d._id }, update: { $set: { username: d.username, points: pts.points, basePts: pts.basePts, dayPts: pts.dayPts, weekPts: pts.weekPts, missionPts: pts.missionPts, realShare: pts.realShare,
-      wagered: pts.wagered, wageredCounted: pts.wageredCounted, deposits: d.n, depositTotal: Math.round(d.total), depositDays: pts.depositDays, activeWeeks: pts.activeWeeks, streakWeeks: pts.streakWeeks, missionWeeks: 0,
-      joined: isJ, eligible: isJ && d.n >= 1, firstDepositAt: d.first, cum, tickets: tk.juego + tk.dia + tk.hito, ticketsPlay: tk.juego, ticketsDays: tk.dia, ticketsMilestones: tk.hito, updatedAt: now } }, upsert: true } });
+      wagered: pts.wagered, wageredCounted: pts.wageredCounted, deposits: nDep, depositsAll: d.n, depositTotal: Math.round(d.total), depositDays: pts.depositDays, activeWeeks: pts.activeWeeks, streakWeeks: pts.streakWeeks, missionWeeks: 0,
+      joined: isJ, eligible: isJ && nDep >= 1, firstDepositAt: firstAt, cum, tickets: tk.juego + tk.dia + tk.hito, ticketsPlay: tk.juego, ticketsDays: tk.dia, ticketsMilestones: tk.hito, updatedAt: now } }, upsert: true } });
   }
   for (let j = 0; j < ops.length; j += 500) await SorteoScore.bulkWrite(ops.slice(j, j + 500), { ordered: false });
   await _sorteoDrawsAuto(cfg, key, p, now).catch((e) => logger.warn('[sorteos] sorteo auto ' + key + ': ' + e.message));
@@ -29399,7 +29419,9 @@ let _sorteoKickP = null;
 function _sorteoKick() { _sorteoKickP = Promise.resolve().then(() => _sorteoTick({ manual: true })).catch(() => {}); return _sorteoKickP; }
 function _sorteoKickWait() { return _sorteoKickP || Promise.resolve(); }
 setTimeout(() => { _sorteoTick().catch(() => {}); setInterval(() => { _sorteoTick().catch(() => {}); }, 60 * 60 * 1000); }, 3 * 60 * 1000); // cada hora
-async function _sorteoRankOf(key, periodKey, sc) { if (!sc) return null; const better = await SorteoScore.countDocuments({ key, periodKey, $or: [{ points: { $gt: sc.points } }, { points: sc.points, wagered: { $gt: sc.wagered } }] }); return better + 1; }
+// #264b (M1): puesto = cuántos van ANTES con el MISMO orden del ranking (con todos sus desempates) + 1. Antes sólo miraba puntos y apostado:
+// con empates (masivos sin stats) todos veían "#1".
+async function _sorteoRankOf(key, periodKey, sc) { if (!sc) return null; const better = await SorteoScore.countDocuments(Object.assign({ key, periodKey, points: { $gt: 0 } }, sorteosRules.rankBefore(_sorteoOrder, sc))); return better + 1; }
 // SORTEO EXTRA: quiénes entran (cargas >= minDeposits; anotados sólo si requireJoin).
 function _sorteoExtraFilter(s, periodKey) { const f = { key: s.key || 'mensual', periodKey, deposits: { $gte: Number(s.extra.minDeposits) || 1 } }; if (s.extra.requireJoin) f.eligible = true; return f; }
 // #271b: lo COMPARTIDO de la pantalla del sorteo (top, conteos) se cachea 60 s por sorteo y período en cada instancia: el refresco de la
@@ -29425,7 +29447,7 @@ app.get('/api/sorteos', authMiddleware, async (req, res) => {
     if (!cfg.enabled) return res.json({ enabled: false, sorteos: [] });
     const user = await User.findOne({ id: req.user.userId }).select('id username phone phoneVerified fcmToken fcmTokenContext fcmTokens createdAt').lean();
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
-    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, SORTEO_REAL_DEP)).select('_id').lean());
+    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, _sorteoDepMatch(cfg))).select('_id').lean());
     const entries = await SorteoEntry.find({ userId: user.id }).lean(); const byKey = new Map(entries.map((e) => [e.key, e]));
     const draws = await _sorteoDrawsAll(); const brand = await _sorteoBrandFor(user); const env = _sorteoEnv();
     const out = [];
@@ -29439,13 +29461,14 @@ app.get('/api/sorteos', authMiddleware, async (req, res) => {
       const rows = top.map((r, i) => ({ rank: i + 1, name: r.userId === user.id ? r.username : sorteosRules.mask(r.username), points: r.points, me: r.userId === user.id, joined: !!r.joined }));
       let near = []; // fuera del top: mis vecinos (2 arriba y 2 abajo)
       if (mine && mine.points > 0 && !rows.some((r) => r.me)) {
-        const around = await SorteoScore.find({ key, periodKey: p.periodKey, points: { $gt: 0 } }).sort(_sorteoSort).skip(Math.max(0, myRank - 3)).limit(5).select('userId username points joined').lean();
+        const around = await SorteoScore.find({ key, periodKey: p.periodKey, points: { $gt: 0 } }).sort(_sorteoSort).skip(Math.max(0, myRank - 3)).limit(5).select('userId username points joined').lean(); // mismo orden que el puesto ⇒ los vecinos son los de verdad
         near = around.map((r, i) => ({ rank: Math.max(1, myRank - 2) + i, name: r.userId === user.id ? r.username : sorteosRules.mask(r.username), points: r.points, me: r.userId === user.id, joined: !!r.joined }));
         if (!near.some((r) => r.me)) near.push({ rank: myRank, name: mine.username, points: mine.points, me: true, joined: !!mine.joined });
       }
       const [tMine, tList] = await Promise.all([SorteoTicket.countDocuments({ key, periodKey: p.periodKey, userId: user.id }), SorteoTicket.find({ key, periodKey: p.periodKey, userId: user.id }).sort({ n: 1 }).limit(200).select('n reason at').lean()]);
       const tTotal = Math.max(sh.tTotal, tMine);
       const third = top[2] || null; const gapTo3 = mine && third && myRank > 3 ? Math.max(0, third.points - mine.points) : null;
+      const tieTo3 = gapTo3 === 0; // #264b: mismos puntos que el 3° pero atrás por el desempate ⇒ la app lo dice (no "te faltan 0 pts")
       const mids = sorteosRules.midDrawDates(s, p, now).map((md) => Object.assign({}, md, { draw: _sorteoDrawPublic(draws[sorteosRules.drawKey(key, p.periodKey, 'mid', md.date)], user.id) }));
       const mainRaw = draws[sorteosRules.drawKey(key, p.periodKey, 'main')]; const mainDraw = _sorteoDrawPublic(mainRaw, user.id);
       // 2° y 3°: los guardados al revelar (#271b); el mensual muestra los del mes pasado la primera semana del mes.
@@ -29460,10 +29483,10 @@ app.get('/api/sorteos', authMiddleware, async (req, res) => {
       out.push({
         key, title: s.title, emoji: s.emoji, status: p.status, comingSoon: !!s.comingSoon, periodKey: p.periodKey, start: p.start, end: p.end, publishAt: p.publishAt, revealAt: p.revealAt,
         startsInMs: Math.max(0, p.start - now), endsInMs: Math.max(0, p.end - now), prizes: s.prizes, extra: s.extra && s.extra.enabled ? s.extra : null,
-        rules: { noWager: env.noWager, pts: s.pts, ptsPer: s.ptsPer, dayCapArs: s.dayCapArs || 0, dayDepositMin: s.dayDepositMin || 0, dayDepositPts: s.dayDepositPts || 0, weekActiveDays: s.weekActiveDays || 0, weekPts: s.weekPts || 0, missionWeekPct: 0, tickets: s.tickets, milestones: s.milestones, text: sorteosRules.rulesText(s) },
+        rules: { noWager: env.noWager, pts: s.pts, ptsPer: s.ptsPer, dayCapArs: s.dayCapArs || 0, dayDepositMin: s.dayDepositMin || 0, dayDepositPts: s.dayDepositPts || 0, weekActiveDays: s.weekActiveDays || 0, weekPts: s.weekPts || 0, missionWeekPct: 0, tickets: s.tickets, milestones: s.milestones, text: sorteosRules.rulesText(s), tie: sorteosRules.tieText(env), needBank: !!cfg.depositsNeedBank },
         tickets: { total: tTotal, mine: tMine, list: tList.map((t) => ({ n: t.n, reason: t.reason, at: t.at })), chance: tTotal ? tMine / tTotal : 0 },
         draws: { main: mainDraw, mid: mids, prevMain }, near, counts,
-        me: { joined: !!ent, joinedAt: ent ? ent.joinedAt : null, checks, missing, canJoin: !ent && !missing.length && p.status !== 'closed', points: mine ? mine.points : 0, rank: myRank, wagered: mine ? mine.wagered : 0, eligible: !!(mine && mine.eligible), gapTo3, deposits: mine ? mine.deposits : 0, depositDays: mine ? mine.depositDays || 0 : 0, activeWeeks: mine ? mine.activeWeeks || 0 : 0, streakWeeks: mine ? mine.streakWeeks || 0 : 0, ticketsPlay: mine ? mine.ticketsPlay || 0 : 0, ticketsDays: mine ? mine.ticketsDays || 0 : 0, ticketsMilestones: mine ? mine.ticketsMilestones || 0 : 0, weekPts: mine ? mine.weekPts || 0 : 0, breakdown: mine ? { basePts: mine.basePts, dayPts: mine.dayPts, missionPts: mine.missionPts, realShare: mine.realShare, deposits: mine.deposits } : null },
+        me: { joined: !!ent, joinedAt: ent ? ent.joinedAt : null, checks, missing, canJoin: !ent && !missing.length && p.status !== 'closed', points: mine ? mine.points : 0, rank: myRank, wagered: mine ? mine.wagered : 0, eligible: !!(mine && mine.eligible), gapTo3, tieTo3, deposits: mine ? mine.deposits : 0, depositDays: mine ? mine.depositDays || 0 : 0, activeWeeks: mine ? mine.activeWeeks || 0 : 0, streakWeeks: mine ? mine.streakWeeks || 0 : 0, ticketsPlay: mine ? mine.ticketsPlay || 0 : 0, ticketsDays: mine ? mine.ticketsDays || 0 : 0, ticketsMilestones: mine ? mine.ticketsMilestones || 0 : 0, weekPts: mine ? mine.weekPts || 0 : 0, breakdown: mine ? { basePts: mine.basePts, dayPts: mine.dayPts, missionPts: mine.missionPts, realShare: mine.realShare, deposits: mine.deposits } : null },
         top: rows, winners, draw, extraDraw, terms: sorteosRules.terms(cfg, key, now, brand)
       });
     }
@@ -29480,7 +29503,7 @@ app.post('/api/sorteos/:key/join', authMiddleware, _sorteoGate, async (req, res)
     const user = await User.findOne({ id: req.user.userId }).select('id username phone phoneVerified fcmToken fcmTokenContext fcmTokens isBlocked createdAt').lean();
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
     if (user.isBlocked) return res.status(403).json({ error: 'Tu cuenta no puede participar.' });
-    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, SORTEO_REAL_DEP)).select('_id').lean());
+    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, _sorteoDepMatch(cfg))).select('_id').lean());
     const community = !!(req.body && (req.body.telegram === true || req.body.community === true));
     const checks = _sorteoChecksOf(user, community, hasDep); const missing = _sorteoMissing(cfg, checks);
     if (missing.length) { const names = { app: 'instalar la app', notif: 'activar las notificaciones', telegram: 'unirte a nuestra Comunidad', phone: 'verificar tu número de celular en el Perfil', deposit: 'hacer al menos una carga', week: 'tener la cuenta hace al menos ' + SORTEO_WEEK_DAYS + ' días (seguridad)' }; return res.status(400).json({ error: 'Te falta: ' + missing.map((m) => names[m]).join(', ') + '.', checks, missing }); }
@@ -29502,7 +29525,7 @@ app.get('/api/sorteos/img/:id', _sorteoGate, async (req, res) => {
 // ---- Panel: config + anotados + ranking (nombres completos) + tickets + sorteos + SORTEO EXTRA + pagos. NUNCA la semilla antes de revelar.
 app.get('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
   try {
-    const cfg = await _sorteosCfg(); const now = new Date(); const draws = await _sorteoDrawsAll();
+    const cfg = await _sorteosCfg(); const now = new Date(); const draws = await _sorteoTasksFill(await _sorteoDrawsAll()); // #264b: con el estado real de las tareas
     const out = {};
     for (const key of SORTEO_KEYS) {
       const s = cfg[key]; const p = sorteosRules.periodOf(s, now); const prevP = sorteosRules.prevPeriod(s, now);
@@ -29517,7 +29540,7 @@ app.get('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, asyn
         const candsOf = async (pk) => (await SorteoScore.find(_sorteoExtraFilter(s, pk)).sort({ deposits: -1, depositTotal: -1 }).limit(500).select('userId username deposits depositTotal joined').lean()).map((c) => ({ userId: c.userId, username: c.username, deposits: c.deposits, depositTotal: c.depositTotal, joined: !!c.joined }));
         const cur = await candsOf(p.periodKey); const prev = prevP ? await candsOf(prevP.periodKey) : [];
         const blk = (pp) => { const d = draws[sorteosRules.extraKey(key, pp.periodKey)]; return { commit: d && d.seedHash ? null : sorteosRules.commitBlock(s, pp, 'main', null, now), reveal: d && d.seedHash && !d.revealedAt ? sorteosRules.revealBlock(d, pp, 'extra', null, now) : null }; };
-        extra = { rules: s.extra, who: sorteosRules.extraWho(s.extra, sorteosRules.extraSpan(key)), current: { periodKey: p.periodKey, status: p.status, count: cur.length, winners: sorteosRules.extraWinners(s.extra, cur.length), candidates: cur, draw: _sorteoNoSeed(draws[sorteosRules.extraKey(key, p.periodKey)]), blocked: blk(p) },
+        extra = { rules: s.extra, who: sorteosRules.extraWho(s.extra, sorteosRules.extraSpan(key), s), current: { periodKey: p.periodKey, status: p.status, count: cur.length, winners: sorteosRules.extraWinners(s.extra, cur.length), candidates: cur, draw: _sorteoNoSeed(draws[sorteosRules.extraKey(key, p.periodKey)]), blocked: blk(p) },
           prev: prevP ? { periodKey: prevP.periodKey, count: prev.length, winners: sorteosRules.extraWinners(s.extra, prev.length), candidates: prev, draw: _sorteoNoSeed(draws[sorteosRules.extraKey(key, prevP.periodKey)]), blocked: blk(prevP) } : null };
       }
       const scByUser = new Map((await SorteoScore.find({ key, periodKey: p.periodKey, userId: { $in: entries.map((e) => e.userId) } }).select('userId points deposits depositTotal wagered eligible').lean()).map((x) => [x.userId, x]));
@@ -29676,14 +29699,39 @@ app.post('/api/admin/sorteos/:key/draw-extra', authMiddleware, adminMiddleware, 
   } catch (e) { logger.error('[sorteos] draw-extra: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
 });
 // #264 (manual): estado de la PlatformTask de un premio (por su reference fija) y reflejo en el acta cuando el agente la resuelve.
-async function _sorteoTaskOf(ref) { try { return girox.PlatformTask ? await girox.PlatformTask.findOne({ reference: ref }).select('status doneBy note').lean() : null; } catch (_) { return null; } }
+async function _sorteoTaskOf(ref) { try { return girox.PlatformTask ? await girox.PlatformTask.findOne({ reference: ref }).select('status doneBy doneAt note').lean() : null; } catch (_) { return null; } }
+// #264b (M3): estado de la Transaction del premio según su tarea. Rechazada ⇒ `cancelled` (no cuenta como bono entregado en los reportes;
+// el listener general además deja `metadata.platformTaskStatus`, como en el resto de las tareas); hecha / reabierta ⇒ `completed`.
+// Va por el id FIJO `srt-<ref>` (no depende de que `transactionId` haya quedado bien).
+async function _sorteoPrizeTxState(ref, taskStatus, by) {
+  try { await Transaction.updateOne({ id: 'srt-' + ref }, { $set: { status: taskStatus === 'rejected' ? 'cancelled' : 'completed', 'metadata.platformTaskStatus': taskStatus, 'metadata.platformTaskSettledAt': taskStatus === 'pending' ? null : new Date(), 'metadata.platformTaskBy': by || null } }); }
+  catch (e) { logger.warn('[sorteos] Transaction del premio ' + ref + ' → ' + taskStatus + ': ' + e.message); }
+}
 // La llama el listener de tareas del modo manual (arriba, `girox.setTaskListener`): `task.meta` trae la llave del acta y el cliente.
 async function _sorteoOnTaskSettled(event, task) {
   const m = (task && task.meta) || {}; const dk = String(m.sorteoDk || ''), uid = String(m.sorteoUserId || '');
   if (!dk || !uid || /[.$]/.test(dk + uid) || !['done', 'rejected'].includes(event)) return false;
+  if (task.reference) await _sorteoPrizeTxState(String(task.reference), event, task.doneBy);
   const r = await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.revealedAt']: { $ne: null } }, { $set: { ['value.' + dk + '.task.' + uid]: { status: event, by: task.doneBy || null, at: new Date().toISOString(), note: String(task.note || '').slice(0, 200), taskId: String(task._id || '') } } });
   logger.info(`[sorteos] premio ${task.reference}: tarea ${event === 'done' ? 'HECHA' : 'RECHAZADA'} por ${task.doneBy || 'agente'}`);
   return !!(r && r.matchedCount);
+}
+// #264b (M3): el panel no depende de que el listener haya podido escribir el acta. Para cada premio mandado al agente (`paid.manual`) sin
+// marca `task`, se lee el estado REAL de la tarea por su reference; si ya se resolvió se devuelve y se deja escrito (mejor esfuerzo).
+async function _sorteoTasksFill(draws) {
+  if (!PLATFORM_MANUAL || !girox.PlatformTask) return draws;
+  const want = [];
+  for (const dk of Object.keys(draws || {})) { const d = draws[dk]; if (!d || !d.paid) continue; for (const uid of Object.keys(d.paid)) { const pd = d.paid[uid]; if (pd && pd.manual && pd.ref && !(d.task && d.task[uid])) want.push({ dk, uid, ref: pd.ref }); } }
+  if (!want.length) return draws;
+  let tasks = []; try { tasks = await girox.PlatformTask.find({ reference: { $in: want.slice(0, 300).map((w) => w.ref) } }).select('reference status doneBy doneAt note').lean(); } catch (e) { logger.warn('[sorteos] estado de las tareas: ' + e.message); return draws; }
+  const by = new Map(tasks.map((t) => [t.reference, t])); const out = Object.assign({}, draws);
+  for (const w of want) {
+    const t = by.get(w.ref); if (!t || !['done', 'rejected'].includes(t.status)) continue;
+    const mark = { status: t.status, by: t.doneBy || null, at: t.doneAt ? new Date(t.doneAt).toISOString() : new Date().toISOString(), note: String(t.note || '').slice(0, 200), taskId: String(t._id || ''), late: true };
+    out[w.dk] = Object.assign({}, out[w.dk], { task: Object.assign({}, out[w.dk].task || {}, { [w.uid]: mark }) });
+    if (!/[.$]/.test(w.dk + w.uid)) { Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + w.dk + '.task.' + w.uid]: { $exists: false } }, { $set: { ['value.' + w.dk + '.task.' + w.uid]: mark } }).catch(() => {}); _sorteoPrizeTxState(w.ref, t.status, t.doneBy).catch(() => {}); }
+  }
+  return out;
 }
 // Transaction del premio: UNA por reference, con id FIJO `srt-<ref>` (índice único de Transaction.id) ⇒ dos intentos nunca crean dos;
 // el E11000 es "ya existe". Si no se puede crear, TIRA: quien llama no marca `paid` (#271c/#271d).
@@ -29739,8 +29787,11 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
     const retry = (what) => res.status(502).json({ error: what + ' Reintentá: usa la MISMA referencia y no vuelve a acreditar.', ref });
     const who = kind === 'mid' ? { ['value.' + dk + '.winner.userId']: userId } : { ['value.' + dk + '.winners.userId']: userId };
     const prev = d.credited && d.credited[userId]; let credit;
+    // #264b (M3): en manual "acreditado" = tarea creada. Antes de marcar `paid` se mira el estado REAL de la tarea: rechazada ⇒ no se marca.
+    const taskRejected = async () => { const tk = await _sorteoTaskOf(ref); if (!tk || tk.status !== 'rejected') return false; const why = 'la tarea de este premio fue RECHAZADA por ' + (tk.doneBy || 'un agente') + (tk.note ? ': ' + tk.note : ''); await markErr(why, { code: 'TASK_REJECTED' }); res.status(409).json({ error: 'La tarea de este premio fue RECHAZADA por ' + (tk.doneBy || 'un agente') + (tk.note ? ' (' + tk.note + ')' : '') + ': no se marca como pagado. Si corresponde pagarlo, usá "♻️ Reabrir tarea" (vuelve a la bandeja la MISMA tarea) y después mandalo de nuevo.', code: 'TASK_REJECTED', ref }); return true; };
+    if (prev && PLATFORM_MANUAL && await taskRejected()) return;
     if (prev) { // ya acreditado en la plataforma (o tarea ya creada) en un intento anterior: NO se vuelve a llamar a creditGift
-      credit = { success: true, duplicate: true, creditedAs: prev.creditedAs || null, rolloverApplied: Number(prev.rolloverApplied) || 0, mergedOld: prev.mergedOld || null, data: { transfer_id: prev.txId || null } };
+      credit = { success: true, duplicate: true, creditedAs: prev.creditedAs || null, rolloverApplied: Number(prev.rolloverApplied) || 0, mergedOld: prev.mergedOld || null, data: { transfer_id: prev.txId || null, reconciled: !!prev.reconciled, ambiguous: !!prev.ambiguous } };
       logger.info(`[sorteos] premio ${ref}: ya acreditado el ${prev.at} — sólo se registra y se marca`);
     } else {
       if (user.isBlocked) return res.status(400).json({ error: 'La cuenta está bloqueada: no se acredita.' });
@@ -29752,24 +29803,24 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
         const err = String((credit && credit.error) || 'sin respuesta').slice(0, 200); const code = String((credit && credit.code) || '');
         // #264 (mijoker): la API no confirmó y el historial tampoco ⇒ el premio PUDO haberse acreditado. Se frena: sin "reintentá".
         if (code === 'unknown_outcome') {
-          await markErr('SIN CONFIRMAR en la plataforma (pudo haberse acreditado): ' + err, { unknown: true });
+          const firstUnknown = !(d.payErr && d.payErr[userId] && d.payErr[userId].unknown);
+          await markErr('SIN CONFIRMAR en la plataforma (pudo haberse acreditado): ' + err, { unknown: true, code: 'UNKNOWN_OUTCOME' });
           logger.error(`[sorteos] PAGO SIN CONFIRMAR ${ref} ${user.username} $${amount}: ${err}`);
-          try { await _emitAdminOnlyChatNote(user.id, user.username, '⚠️ PREMIO DEL SORTEO SIN CONFIRMAR — ' + sorteosRules.money(amount) + ' del ' + label + ' (ref ' + ref + '). La plataforma no respondió y no se pudo verificar en su historial: NO volver a acreditarlo a mano sin mirar el historial del jugador. Conciliarlo en "🔁 Operaciones plataforma" y recién después tocar 💸 Acreditar otra vez en Sorteos.'); } catch (_) {}
+          // #264b: la nota al staff la deja el listener del libro mayor (`girox.setOpListener`, evento 'unknown'); acá sólo si ese listener
+          // no existe y es la primera vez (tocar el botón de nuevo no repite la nota).
+          if (firstUnknown && typeof girox.setOpListener !== 'function') try { await _emitAdminOnlyChatNote(user.id, user.username, '⚠️ PREMIO DEL SORTEO SIN CONFIRMAR — ' + sorteosRules.money(amount) + ' del ' + label + ' (ref ' + ref + '). La plataforma no respondió y no se pudo verificar en su historial: NO volver a acreditarlo a mano sin mirar el historial del jugador. Conciliarlo en "🔁 Operaciones plataforma" y recién después tocar 💸 Acreditar otra vez en Sorteos.'); } catch (_) {}
           return res.status(409).json({ error: 'La plataforma no confirmó la acreditación y no se pudo verificar en su historial: el premio PUDO haberse acreditado. No se reintenta solo. Revisá el historial del jugador y conciliá la operación (panel → 🔁 Operaciones plataforma, referencia ' + ref + '); recién después tocá Acreditar otra vez: si ya figura, sólo se registra.', code: 'UNKNOWN_OUTCOME', ref });
         }
         if (code === 'in_progress') return res.status(409).json({ error: 'Ese premio se está acreditando ahora en la plataforma: esperá un minuto y recargá la sección.', ref });
         // #264 (mijoker, "una reference = un monto"): la reference ya se intentó con OTRO monto ⇒ la plataforma no manda nada. Sin "reintentá".
-        if (code === 'amount_mismatch') { await markErr(err); logger.error(`[sorteos] PAGO RECHAZADO ${ref} ${user.username} $${amount}: ${err}`); return res.status(409).json({ error: 'La plataforma ya tiene esa referencia con otro monto y no la acredita (' + err + '). No se reintenta: revisalo en "🔁 Operaciones plataforma" y resolvelo a mano.', code: 'AMOUNT_MISMATCH', ref }); }
+        if (code === 'amount_mismatch') { await markErr(err, { code: 'AMOUNT_MISMATCH' }); logger.error(`[sorteos] PAGO RECHAZADO ${ref} ${user.username} $${amount}: ${err}`); return res.status(409).json({ error: 'La plataforma ya tiene esa referencia con otro monto y no la acredita (' + err + '). No se reintenta: revisalo en "🔁 Operaciones plataforma" y resolvelo a mano.', code: 'AMOUNT_MISMATCH', ref }); }
         await markErr(err);
         logger.error(`[sorteos] PAGO FALLÓ ${ref} ${user.username} $${amount}: ${err}`);
         return retry('No se pudo confirmar la acreditación (' + err + ').');
       }
       // #264 (manual): la reference ya tenía una tarea y el agente la RECHAZÓ ⇒ no se marca pagado (la reference es única: se resuelve a mano).
-      if (PLATFORM_MANUAL && credit.duplicate && !credit.pending) {
-        const tk = await _sorteoTaskOf(ref);
-        if (tk && tk.status === 'rejected') { await markErr('la tarea de este premio fue RECHAZADA por ' + (tk.doneBy || 'un agente') + (tk.note ? ': ' + tk.note : '')); return res.status(409).json({ error: 'La tarea de este premio ya existía y fue RECHAZADA por ' + (tk.doneBy || 'un agente') + (tk.note ? ' (' + tk.note + ')' : '') + ': no se marca como pagado. Coordiná la entrega a mano con el agente.', code: 'TASK_REJECTED', ref }); }
-      }
-      const cr = { at: new Date().toISOString(), amount, ref, pending: !!credit.pending, creditedAs: credit.creditedAs || credit.via || null, rolloverApplied: Number(credit.rolloverApplied) || 0, mergedOld: credit.mergedOld || null, txId: (credit.data && (credit.data.transfer_id || credit.data.transferId)) || null, duplicate: !!credit.duplicate };
+      if (PLATFORM_MANUAL && credit.duplicate && !credit.pending && await taskRejected()) return;
+      const cr = { at: new Date().toISOString(), amount, ref, pending: !!credit.pending, creditedAs: credit.creditedAs || credit.via || null, rolloverApplied: Number(credit.rolloverApplied) || 0, mergedOld: credit.mergedOld || null, txId: (credit.data && (credit.data.transfer_id || credit.data.transferId)) || null, duplicate: !!credit.duplicate, reconciled: !!(credit.data && credit.data.reconciled), ambiguous: !!(credit.data && credit.data.ambiguous) };
       try { await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, who), { $set: { ['value.' + dk + '.credited.' + userId]: cr } }); }
       catch (e) { logger.warn('[sorteos] premio ' + ref + ': no se pudo anotar "acreditado": ' + e.message); }
     }
@@ -29780,7 +29831,8 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       logger.error(`[sorteos] premio ${ref} acreditado pero la Transaction falló: ${e.message} (no se marca pagado)`);
       return retry(did + ' pero no se pudo registrar en la app.');
     }
-    const paid = Object.assign({ at: new Date().toISOString(), by: req.user.username, ref, amount, txId, duplicate: !!credit.duplicate, rolloverApplied: Number(credit.rolloverApplied) || 0 }, PLATFORM_MANUAL ? { manual: true, taskId: txId } : {}); // #264: en manual `paid` = tarea creada (la carga el agente)
+    const paid = Object.assign({ at: new Date().toISOString(), by: req.user.username, ref, amount, txId, duplicate: !!credit.duplicate, rolloverApplied: Number(credit.rolloverApplied) || 0 }, PLATFORM_MANUAL ? { manual: true, taskId: txId } : {},
+      credit.data && credit.data.reconciled ? { reconciled: true, ambiguous: !!credit.data.ambiguous } : {}); // #264b (mijoker): salió de la conciliación contra el historial (ambiguous = había más de un movimiento igual: mirarlo) // #264: en manual `paid` = tarea creada (la carga el agente)
     let wr;
     try { wr = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.paid.' + userId]: { $exists: false } }, who), { $set: { ['value.' + dk + '.paid.' + userId]: paid }, $unset: { ['value.' + dk + '.payErr.' + userId]: '' } }); }
     catch (e) { await markErr('acreditado y registrado pero sin marcar: ' + e.message); logger.error(`[sorteos] premio ${ref}: no se pudo marcar pagado: ${e.message}`); return retry(did + ' y se registró, pero no se pudo marcar como pagado.'); }
@@ -29800,6 +29852,39 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
     res.json({ success: true, paid, manual: PLATFORM_MANUAL });
   } catch (e) { logger.error('[sorteos] pay: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
   finally { _sorteoLockDrop('pay-' + ref, owner).catch(() => {}); } // #271c: el doc del lock se borra (la marca `paid` es la protección)
+});
+// #264b (M3) REABRIR la tarea de un premio que el agente RECHAZÓ (modo manual, admin general). La MISMA PlatformTask (misma reference)
+// vuelve a `pending` — nunca se crea otra tarea ni otra Transaction: "una reference = un premio" sigue valiendo. El cambio de estado es
+// atómico en `girox.reopenTask` (rechazada → pendiente): doble click o dos instancias ⇒ una sola la reabre y la otra recibe `alreadyOpen`.
+// Al cliente NO se le avisa de nuevo: ya tiene el "ganaste… un agente te lo carga" y cuando el agente la marque hecha recibe el aviso de
+// siempre. Si el acta había perdido la marca `paid`, después de reabrir se toca "Mandar al agente" otra vez (encuentra la tarea pendiente).
+app.post('/api/admin/sorteos/:key/pay-reopen', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  const key = String(req.params.key || ''); const b = req.body || {};
+  if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+  if (!PLATFORM_MANUAL || typeof girox.reopenTask !== 'function') return res.status(400).json({ error: 'Sólo existe en el modo manual (los premios van como tarea para el agente).' });
+  const kind = b.kind === 'mid' ? 'mid' : 'extra'; const periodKey = String(b.periodKey || ''); const date = kind === 'mid' ? String(b.date || '') : null; const userId = String(b.userId || '');
+  if (!periodKey || !userId || /[.$]/.test(userId) || (kind === 'mid' && !/^\d{4}-\d{2}-\d{2}$/.test(date))) return res.status(400).json({ error: 'Faltan datos del premio' });
+  const dk = kind === 'mid' ? sorteosRules.drawKey(key, periodKey, 'mid', date) : sorteosRules.extraKey(key, periodKey);
+  const ref = sorteosRules.prizeRef(key, periodKey, kind, date, userId);
+  const owner = await _sorteoLock('pay-' + ref, 6 * 60000); if (!owner) return res.status(409).json({ error: 'Ese premio se está procesando ahora: esperá unos minutos.' });
+  try {
+    const d = await _sorteoDrawGet(dk); if (!d || !d.revealedAt) return res.status(404).json({ error: 'No hay sorteo revelado para ese premio.' });
+    const isWinner = kind === 'mid' ? !!(d.winner && d.winner.userId === userId) : (d.winners || []).some((x) => x.userId === userId);
+    if (!isWinner) return res.status(400).json({ error: 'Ese cliente no es ganador de ese premio.' });
+    const r = await girox.reopenTask(ref, { by: req.user.username });
+    if (!r || !r.success) {
+      if (r && r.code === 'already_done') return res.status(409).json({ error: 'Esa tarea ya está HECHA (la cargó ' + ((r.task && r.task.doneBy) || 'un agente') + '): no hay nada que reabrir.', code: 'ALREADY_DONE', ref });
+      if (r && r.code === 'not_found') return res.status(404).json({ error: 'Ese premio todavía no tiene tarea: mandalo al agente con el botón.', code: 'NO_TASK', ref });
+      return res.status(502).json({ error: 'No se pudo reabrir la tarea (' + String((r && r.error) || 'sin respuesta').slice(0, 160) + '). Probá de nuevo: no crea otra tarea.', ref });
+    }
+    // El acta y la Transaction reflejan que vuelve a estar pendiente (idempotente: repetirlo deja lo mismo).
+    await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $unset: { ['value.' + dk + '.task.' + userId]: '', ['value.' + dk + '.payErr.' + userId]: '' } });
+    await _sorteoPrizeTxState(ref, 'pending', null);
+    if (!r.alreadyOpen) logger.info(`[sorteos] premio ${ref}: tarea REABIERTA por ${req.user.username}`);
+    const again = await _sorteoDrawGet(dk);
+    res.json({ success: true, reopened: !r.alreadyOpen, alreadyOpen: !!r.alreadyOpen, taskId: String((r.task && r.task._id) || ''), paid: (again && again.paid && again.paid[userId]) || null, needsPay: !(again && again.paid && again.paid[userId]) });
+  } catch (e) { logger.error('[sorteos] pay-reopen: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  finally { _sorteoLockDrop('pay-' + ref, owner).catch(() => {}); }
 });
 // #271d: REINICIAR ACTIVACIÓN (admin general): desde ahora; los períodos que cerraron antes no se sortean nunca.
 app.post('/api/admin/sorteos/:key/reactivate', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {

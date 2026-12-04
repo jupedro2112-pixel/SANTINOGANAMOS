@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-04** (última entrada: #264)
+> **Última actualización: 2026-12-04** (última entrada: #264b)
 
 ---
 
@@ -73,6 +73,49 @@
 ---
 
 ## Sesión 2026-12-04
+
+### 264b. 🏆 Sorteos — correcciones de la auditoría independiente del #264 (ranking con empates, cargas que cuentan, tarea rechazada) — SW v141 · admin-sw v82
+
+La auditoría no encontró ningún camino de pago doble en ningún modo; sí estos defectos, ya corregidos:
+
+- **M1 — "Tu puesto" mal con empates.** `_sorteoRankOf` contaba "los que van antes" sólo por puntos y apostado, pero el orden real
+  también desempata: sin stats (empates masivos) todos veían "#1". Ahora el ORDEN sale de UN lugar — `sorteosRules.rankOrder(env)` — y
+  de ahí salen el `.sort()` (`_sorteoSort`), el puesto (`rankBefore`), lo congelado (`rankTop`) y el comparador de los tests. Los
+  vecinos quedan bien por la misma razón; `gapTo3 === 0` ahora viaja como `tieTo3` y la app dice "estás empatado con el 3°".
+- **M2 — sin stats (manual / mijoker), cargas mínimas sacaban el máximo.** SÓLO con `env.noWager` (girox queda igual que BUFFALOGIROX):
+  una carga cuenta para `deposits` (hito de 10 cargas, 1ª carga, mínimo del SORTEO EXTRA, elegibilidad) sólo si es de `dayDepositMin` o
+  más (`depositsAll` guarda el total informativo); desempate = puntos ↓ · **total cargado en el período** ↓ · primera carga válida ↑ ·
+  userId ↑; el `dayDepositMin` de fábrica pasa a **$10.000** (elegido: el mínimo de carga del repo es $2.000 — `minChargeARS` —, así
+  que $2.000 no filtraba nada; lo que el owner guarde en el panel se respeta). Bases, reglas, explicación (`{desempate}`) y app lo dicen.
+- **M4 — opción `depositsNeedBank`** (panel, admin general, apagada de fábrica): sólo cuentan las cargas con `metadata.movementId`
+  (vinculadas a un movimiento del banco) para puntos, tickets, hitos, SORTEO EXTRA y el requisito "al menos una carga". Protege de
+  cargas inventadas por un agente. Quien se queda sin cargas que cuenten pasa a 0 puntos (los tickets ya emitidos no se retiran:
+  prenderla antes del período).
+- **M3 — tarea rechazada en manual sin cierre.** Nuevo `POST /api/admin/sorteos/:key/pay-reopen` (admin general) +
+  `ganamosPlatformService.reopenTask(reference)`: la MISMA tarea vuelve de `rejected` a `pending` (atómico; doble click / dos
+  instancias ⇒ una sola), deja rastro en `meta.reopenedBy/At/rejectedNote/rejectedBy`, vuelve a la bandeja con su nota y NO se le
+  avisa de nuevo al cliente. Al rechazar, la Transaction `srt-<ref>` pasa a `status:'cancelled'` (+ `metadata.platformTaskStatus`) y
+  vuelve a `completed` al reabrir / hacer. La rama "ya acreditado" (`credited`) mira el estado real de la tarea antes de marcar
+  `paid`. El panel muestra cada falla con su texto y su acción (TASK_REJECTED → ♻️ Reabrir tarea; AMOUNT_MISMATCH → sin "reintentá";
+  sin confirmar → "Verificar y registrar") y `GET /api/admin/sorteos` lee el estado de la tarea por reference si el acta no lo tiene.
+- **Menores:** mijoker guarda `reconciled` / `ambiguous` en `credited` y `paid` (el panel avisa si la conciliación fue ambigua) y ya no
+  duplica la nota al staff (la deja el listener del libro mayor); la marca no está fija en los textos (`BRAND_NAME`; sin ella sólo el
+  modo manual dice GANAMOS, los demás "la sala"); las tarjetas del inicio salieron de `#homePanel` (se ven en el modo por defecto
+  "reembolsos"; ocultas con "Menú cerrado"); índice de `SorteoScore` para el orden sin stats.
+- **z-index de `.srt-modal` (26500): no se tocó.** Lo único que abre solo al entrar es `appCheckModal` (`.modal`, 10000: queda abajo).
+  Los 99998 / 99999 (reembolso semanal, "instalá la app" de la ruleta, casino, banner de notificación) se abren por una acción del
+  cliente o por otro deep link, no encima del sorteo.
+- **Regla de operación nueva:** no cambiar `PLATFORM_MODE` con un período en curso o premios sin pagar (cambian el orden del ranking,
+  qué carga cuenta y cómo se paga; una reference ya usada en un modo no existe en el libro del otro).
+
+**Tests:** `test-sorteos-modes.js` ahora monta `ganamosPlatformService` y `mijokerService` REALES sobre modelos en memoria + los dos
+listeners REALES de server.js (tareas y libro mayor): task_write_failed, excepción del adaptador, rechazo, reabrir (1 tarea, 1
+Transaction, doble click, dos a la vez), amount_mismatch, in_progress, unknown_outcome sin nota duplicada y re-conciliación; ranking con
+28 clientes empatados (28 puestos distintos, vecinos, rankTop), cargas mínimas y `depositsNeedBank`. `test-sorteos-rules.js` y
+`test-sorteos-front.js` suman sus casos. Los 19 `scripts/test-*.js` pasan.
+
+**Sin verificar:** nada corrió contra un server / Mongo reales (los filtros `$or` del puesto y el `$nin` de `movementId` se probaron
+con un evaluador en memoria); el panel se probó sólo la celda de pago en vm, no en un navegador; mijoker nunca contra su API real.
 
 ### 264. 🏆 SORTEOS (mensual + Gran Sorteo) — réplica #271…#271d de BUFFALOGIROX (commit ce9d8ae), adaptada a los TRES modos de plataforma — APAGADO de fábrica — SW v140 · admin-sw v81
 

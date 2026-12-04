@@ -30,6 +30,22 @@ const MIN_GAP_H = 12;     // entre publicar la huella y revelar la semilla tiene
 const MID_REVEAL_HOUR = 20; // quincenales: huella al empezar el día, semilla desde las 20 h ART
 const ART = '-03:00';
 
+const NO_WAGER_DEPOSIT_MIN = 10000; // #264b: mínimo de fábrica de la carga que cuenta en los modos sin stats (manual / mijoker)
+// #264b (M1/M2): ORDEN DEL RANKING, en UN solo lugar. Lo usan el `.sort()` de Mongo, el "tu puesto" (cuántos van antes) y los tests.
+//   · con stats (girox): puntos ↓ · apostado ↓ · primera carga ↑ (como BUFFALOGIROX) · userId ↑ (sólo para que el orden sea total)
+//   · sin stats (manual / mijoker): puntos ↓ · total cargado en el período ↓ · primera carga válida ↑ · userId ↑
+function rankOrder(env) { const nw = !!(env && env.noWager); return [['points', -1], [nw ? 'depositTotal' : 'wagered', -1], ['firstDepositAt', 1], ['userId', 1]]; }
+function rankSort(order) { const o = {}; for (const [f, dir] of order) o[f] = dir; return o; }
+const _rankVal = (f, sc) => { const v = sc ? sc[f] : null; if (f === 'firstDepositAt') return v ? new Date(v) : null; if (f === 'userId') return String(v || ''); return Number(v) || 0; };
+// Filtro de Mongo "va ANTES que `sc`" con ese orden (lexicográfico): puesto = cuántos lo cumplen + 1.
+function rankBefore(order, sc) {
+  const or = []; const eq = {};
+  for (const [f, dir] of order) { const v = _rankVal(f, sc); if (!(f === 'firstDepositAt' && v === null)) or.push(Object.assign({}, eq, { [f]: dir < 0 ? { $gt: v } : { $lt: v } })); eq[f] = v; }
+  return { $or: or };
+}
+// El mismo orden como comparador de JS (tests y listas en memoria).
+function rankCmp(order) { return (a, b) => { for (const [f, dir] of order) { const x = _rankVal(f, a), y = _rankVal(f, b); const xn = x instanceof Date ? x.getTime() : x, yn = y instanceof Date ? y.getTime() : y; if (xn === yn) continue; if (xn === null) return -dir; if (yn === null) return dir; return (xn < yn ? -1 : 1) * dir; } return 0; }; }
+function tieText(env) { return env && env.noWager ? 'Gana quien más cargó en total en el período; si sigue igual, quien hizo antes su primera carga válida del período.' : 'Gana quien apostó más con plata real; si sigue igual, quien hizo antes su primera carga del período.'; }
 // #264: capacidades del modo de plataforma que cambian las reglas y los textos (ver el encabezado). Sin `env` = todo como en girox.
 function envOf(e) {
   e = e && typeof e === 'object' ? e : {};
@@ -87,8 +103,13 @@ function normalize(saved, env) {
   out.requirements = Object.assign({}, d.requirements, s.requirements || {});
   out.payout = Object.assign({}, d.payout, s.payout || {}); out.payout.rolloverX = out.env.noRollover ? 0 : Math.max(0, Math.min(50, Math.round(Number(out.payout.rolloverX) || 0))); // #264: sin rollover en manual / mijoker
   out.nudge = Object.assign({}, d.nudge, s.nudge || {}); out.nudge.enabled = out.nudge.enabled !== false;
+  // #264b (M4): sólo cuentan las cargas vinculadas a un movimiento del banco (protege de cargas inventadas por un agente). Apagado de fábrica.
+  out.depositsNeedBank = s.depositsNeedBank === true;
   for (const k of ['mensual', 'gran']) {
-    out[k] = Object.assign({}, d[k], s[k] || {}); out[k].key = k; out[k].noWager = out.env.noWager;
+    out[k] = Object.assign({}, d[k], s[k] || {}); out[k].key = k; out[k].noWager = out.env.noWager; out[k].needBank = out.depositsNeedBank;
+    // #264b (M2): sin stats TODO sale de las cargas ⇒ el mínimo de fábrica es más alto (NO_WAGER_DEPOSIT_MIN) para que una carga mínima
+    // repetida no saque el máximo. Sólo el valor de fábrica: lo que el owner guardó en el panel se respeta.
+    if (out.env.noWager && !(s[k] && s[k].dayDepositMin != null)) out[k].dayDepositMin = NO_WAGER_DEPOSIT_MIN;
     if (!Array.isArray(out[k].prizes) || !out[k].prizes.length) out[k].prizes = d[k].prizes;
     out[k].prizes = [0, 1, 2].map((i) => Object.assign({}, d[k].prizes[i] || { pos: i + 1, img: '🎁', name: '', value: '' }, out[k].prizes[i] || {}, { pos: i + 1, mode: i === 0 ? 'tickets' : 'ranking' }));
     out[k].comingSoon = (s[k] && typeof s[k].comingSoon === 'boolean') ? s[k].comingSoon : !!d[k].comingSoon; // #1138-i
@@ -253,7 +274,8 @@ function midDrawDates(s, p, now) {
 
 // Cuántos ganadores del premio extra hay para N clientes que cumplen.
 function extraWinners(extra, n) { if (!extra || !extra.enabled) return 0; const per = Number(extra.per) || 0; const w = Number(extra.winners) || 0; if (per <= 0) return n > 0 ? w : 0; return Math.floor(n / per) * w; }
-function extraWho(extra, span) { return 'todos los clientes con al menos ' + (Number(extra.minDeposits) || 1) + ' cargas reales ' + (span || 'en el mes') + (extra.requireJoin ? ', anotados en este sorteo' : ', estén o no anotados y sin importar el ranking'); }
+function extraWho(extra, span, s) { const min = s && s.noWager && s.dayDepositMin > 0 ? ' de ' + money(s.dayDepositMin) + ' o más' : ''; // #264b: sin stats, la carga cuenta desde el mínimo
+  return 'todos los clientes con al menos ' + (Number(extra.minDeposits) || 1) + ' cargas reales' + min + ' ' + (span || 'en el mes') + (extra.requireJoin ? ', anotados en este sorteo' : ', estén o no anotados y sin importar el ranking'); }
 const extraSpan = (key) => (key === 'gran' ? 'durante el sorteo' : 'en el mes');
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -269,7 +291,7 @@ function rulesText(s) {
   const ms = s.milestones || {}; const hitos = [ms.firstDeposit > 0 && '+' + ms.firstDeposit + ' por tu primera carga del período', ms.fourWeeks > 0 && '+' + ms.fourWeeks + ' por 4 semanas seguidas con actividad', ms.tenDeposits > 0 && '+' + ms.tenDeposits + ' por 10 cargas'].filter(Boolean);
   const hitosTxt = hitos.length ? ' · hitos iguales para todos: ' + hitos.join(', ') : '';
   // #264: sin stats de la plataforma (manual / mijoker) sólo cuentan las CARGAS: se dice eso, sin nombrar lo apostado.
-  if (s.noWager) return { pts: depPts, tickets: '+' + tk.activeDay + ' ticket por cada día con una carga desde ' + money(s.dayDepositMin) + hitosTxt };
+  if (s.noWager) return { pts: depPts + (s.needBank ? ' · sólo cuentan las cargas por transferencia verificada por el banco' : ''), tickets: '+' + tk.activeDay + ' ticket por cada día con una carga desde ' + money(s.dayDepositMin) + hitosTxt + (hitos.length && s.dayDepositMin > 0 ? ' (para los hitos cuenta cada carga desde ' + money(s.dayDepositMin) + ')' : '') };
   const pts = perK.toLocaleString('es-AR') + ' punto por cada $1.000 apostados con plata real (hasta ' + money(s.dayCapArs) + ' por día) · ' + depPts + (s.key === 'gran' && s.missionWeekPct ? ' · +' + s.missionWeekPct + '% por semanas con misiones' : '');
   const tickets = '1 ticket por cada ' + tk.per + ' puntos de juego del día (máximo ' + tk.dayCap + ' por día) · +' + tk.activeDay + ' ticket por cada día con carga' + hitosTxt;
   return { pts, tickets };
@@ -294,13 +316,13 @@ function terms(cfg, which, now, brand) {
   out.push({ t: 'Premios', d: '1° premio: ' + nm(p1) + ' → se SORTEA entre todos los tickets emitidos de los anotados (más tickets, más chances; todos tienen alguna). 2° premio: ' + nm(p2) + ' y 3° premio: ' + nm(p3) + ' → para los dos anotados con más PUNTOS al cierre (el ganador del 1° no ocupa un lugar del ranking: si es el primero en puntos, el 2° y 3° pasan al siguiente). Cada premio puede cobrarse en efectivo por el valor publicado.' });
   if (mids.length) out.push({ t: 'Sorteos quincenales', d: 'Además, el ' + mids.map((x) => fmtD(x.date)).join(', el ') + ' se sortea ' + money(mids[0].amount) + ' entre todos los tickets emitidos hasta ese día (los tickets siguen valiendo para el premio mayor). Mismo método: huella publicada al empezar ese día y semilla revelada desde las ' + MID_REVEAL_HOUR + ' h.' });
   if (s.extra && s.extra.enabled) { const e = s.extra; const cuantos = (Number(e.per) || 0) > 0 ? e.winners + ' premios de ' + money(e.amount) + ' por cada ' + e.per + ' clientes que cumplan' : e.winners + ' premios de ' + money(e.amount) + ' (' + money(e.amount * e.winners) + ' en total)';
-    out.push({ t: e.title || 'SORTEO EXTRA', d: 'Es un EXTRA de ' + money(e.amount * e.winners) + ', aparte de los premios de este sorteo: ' + extraWho(e, extraSpan(which)) + ' participan del sorteo AL AZAR de ' + cuantos + '. Cada cliente que cumple entra una sola vez. Al cierre se congela la lista y se publican su HUELLA y su cantidad; al menos ' + MIN_GAP_H + ' h después se revela la semilla y la lista se mezcla con sha256(semilla + "|" + sorteo + "|shuffle"): los primeros de la mezcla ganan. ' + prizeHowText(E) + '' }); }
+    out.push({ t: e.title || 'SORTEO EXTRA', d: 'Es un EXTRA de ' + money(e.amount * e.winners) + ', aparte de los premios de este sorteo: ' + extraWho(e, extraSpan(which), s) + ' participan del sorteo AL AZAR de ' + cuantos + '. Cada cliente que cumple entra una sola vez. Al cierre se congela la lista y se publican su HUELLA y su cantidad; al menos ' + MIN_GAP_H + ' h después se revela la semilla y la lista se mezcla con sha256(semilla + "|" + sorteo + "|shuffle"): los primeros de la mezcla ganan. ' + prizeHowText(E) + '' }); }
   out.push({ t: 'Cómo se sortea (verificable)', d: 'Al publicar la HUELLA (sha256) de una semilla secreta se congela la lista de tickets que pueden ganar (los de clientes anotados antes del cierre, sin cuentas bloqueadas, duplicadas ni marcadas) y se publican su cantidad y su huella: eso nos compromete a esa semilla y a esa lista. El día del sorteo se revela la semilla y el ganador es el ticket en la posición sha256(semilla + "|" + sorteo) módulo cantidad de esa lista (ordenada por número): todos los tickets de la lista tienen la misma chance. Con la semilla, cualquiera puede repetir la cuenta.' });
   out.push({ t: 'Cómo y cuándo se cobra', d: 'Los premios se pagan ' + pay.texto + ' (dentro de los primeros 10 días del mes siguiente al cierre). Los premios en PLATA (quincenales y ' + ((s.extra && s.extra.title) || 'SORTEO EXTRA') + ') ' + prizeRolloverText((cfg.payout || {}).rolloverX, E) + '. Nuestro Soporte de entrega de premios te escribe por el chat de la app para coordinar. Para cobrar tenés que ser el titular de la cuenta, acreditarlo con tu DNI y tener el celular verificado.' });
   out.push({ t: 'Requisitos para anotarse', d: 'Tenés que tener ' + reqs + '. Te anotás una sola vez y quedás anotado para todo el sorteo. El ranking y los tickets se calculan para todos los clientes que cargaron ' + (NW ? '' : 'y jugaron ') + 'en el período (con el nombre tapado), pero los premios son sólo para los anotados.' });
-  out.push({ t: 'Quiénes participan', d: 'Clientes registrados en la app con al menos una carga real en el período. Una persona = una cuenta; las cuentas duplicadas, con jugadas irregulares o marcadas por el radar de estafas quedan afuera.' });
+  out.push({ t: 'Quiénes participan', d: 'Clientes registrados en la app con al menos una carga real' + (NW && s.dayDepositMin > 0 ? ' de ' + money(s.dayDepositMin) + ' o más' : '') + ' en el período.' + (NW && s.needBank ? ' Sólo cuentan las cargas por transferencia verificada por el banco.' : '') + ' Una persona = una cuenta; las cuentas duplicadas, con jugadas irregulares o marcadas por el radar de estafas quedan afuera.' });
   out.push({ t: 'Actualización y transparencia', d: 'El ranking y los tickets se actualizan cada hora con ' + (NW ? 'las cargas registradas' : 'lo apostado') + ' hasta ese momento. Cada jugador ve su puesto, sus puntos y sus números en todo momento; los demás aparecen con el nombre tapado. Al cierre se congela y se publica tal cual.' });
-  out.push({ t: 'Empate en puntos', d: NW ? 'Gana quien hizo antes su primera carga del período.' : 'Gana quien apostó más con plata real; si sigue igual, quien hizo antes su primera carga del período.' });
+  out.push({ t: 'Empate en puntos', d: tieText(E) });
   out.push({ t: 'Reglas generales', d: 'Premios, extras y reglas de cada período se publican acá antes de que empiece; lo que vale es lo publicado para ese período. ' + B + ' puede anular la participación de cuentas con fraude, multicuentas o apuestas irregulares. Sólo mayores de 18 años. Jugá con responsabilidad.' });
   return out;
 }
@@ -325,9 +347,9 @@ function explainVars(cfg, now) {
   const m = cfg.mensual, g = cfg.gran; const pm = periodOf(m, now); const req = cfg.requirements || {};
   const reqs = [req.app && 'app instalada', req.notif && 'notificaciones activadas', req.telegram && 'unido a nuestra Comunidad', req.phone && 'número de celular verificado en el Perfil', req.deposit && 'al menos una carga', req.week && 'cuenta con 7 días'].filter(Boolean).join(', ') || 'es gratis';
   const rt = rulesText(m);
-  const extras = [m, g].filter((s) => s.enabled && s.extra && s.extra.enabled).map((s) => '🎁 ' + (s.extra.title || 'SORTEO EXTRA') + ' del ' + s.title + ': ' + s.extra.winners + ' premios de ' + money(s.extra.amount) + ' (' + money(s.extra.amount * s.extra.winners) + ') al azar entre ' + extraWho(s.extra, extraSpan(s.key)) + '. Con semilla publicada. ' + prizeHowText(cfg.env));
-  return { bonos: cfg.env && cfg.env.noWager ? '' : ' Los bonos no suman.', puntos: rt.pts, tickets: rt.tickets, mensual: m.enabled ? one(m) : '', gran: g.enabled ? one(g) : '', pts: String(m.pts), ptsper: money(m.ptsPer), requisitos: reqs,
+  const extras = [m, g].filter((s) => s.enabled && s.extra && s.extra.enabled).map((s) => '🎁 ' + (s.extra.title || 'SORTEO EXTRA') + ' del ' + s.title + ': ' + s.extra.winners + ' premios de ' + money(s.extra.amount) + ' (' + money(s.extra.amount * s.extra.winners) + ') al azar entre ' + extraWho(s.extra, extraSpan(s.key), s) + '. Con semilla publicada. ' + prizeHowText(cfg.env));
+  return { desempate: cfg.env && cfg.env.noWager ? ' Si hay empate en puntos, queda arriba quien más cargó en el período.' : '', bonos: cfg.env && cfg.env.noWager ? '' : ' Los bonos no suman.', puntos: rt.pts, tickets: rt.tickets, mensual: m.enabled ? one(m) : '', gran: g.enabled ? one(g) : '', pts: String(m.pts), ptsper: money(m.ptsPer), requisitos: reqs,
     pago: payWindow(pm.end).texto + ' (dentro de los primeros 10 días del mes siguiente al cierre)', extra: extras.length ? extras.join('\n\n') + '\n\n' : '' };
 }
 
-module.exports = { envOf, prizeHowText, prizeRolloverText, EXTRA_METHOD, extraShuffle, idHash, pubHour, FREEZE_H, REVEAL_H, MIN_GAP_H, MID_REVEAL_HOUR, periodOfKey, prevPeriod, drawIndex, listHash, commitBlock, revealBlock, drawKey, extraKey, prizeRef, explainVars, defaults, normalize, periodOf, mask, weekOf, computePoints, commitHash, newSeed, drawNumber, midDrawDates, extraWinners, extraWho, extraSpan, rulesText, terms, payWindow, artDay, monthOf, fmtDay, money, DAY };
+module.exports = { NO_WAGER_DEPOSIT_MIN, rankOrder, rankSort, rankBefore, rankCmp, tieText, envOf, prizeHowText, prizeRolloverText, EXTRA_METHOD, extraShuffle, idHash, pubHour, FREEZE_H, REVEAL_H, MIN_GAP_H, MID_REVEAL_HOUR, periodOfKey, prevPeriod, drawIndex, listHash, commitBlock, revealBlock, drawKey, extraKey, prizeRef, explainVars, defaults, normalize, periodOf, mask, weekOf, computePoints, commitHash, newSeed, drawNumber, midDrawDates, extraWinners, extraWho, extraSpan, rulesText, terms, payWindow, artDay, monthOf, fmtDay, money, DAY };

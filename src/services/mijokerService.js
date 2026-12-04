@@ -566,7 +566,8 @@ function _moneyResult(op, duplicate) {
       created_at: op.finishedAt || op.createdAt || null,
       duplicate: !!duplicate,
       wagering: null,
-      reconciled: !!op.reconciled
+      reconciled: !!op.reconciled,
+      ambiguous: !!op.ambiguous // #264b: había más de un movimiento igual en el historial
     }
   };
 }
