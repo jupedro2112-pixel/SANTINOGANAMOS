@@ -240,9 +240,11 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   (reference fija `vip-srt-…`, pasos `credited` → Transaction `srt-<ref>` → `paid`); en manual `paid` = tarea creada para el agente
   (`task.<userId>` dice si la cargó o la rechazó); `unknown_outcome` / `amount_mismatch` FRENAN sin "reintentá". No escribir
   `Config['sorteodraws']` entero. No borrar los marcadores `// ===== #271 SORTEOS` del bloque. **Orden del ranking en UN lugar
-  (#264b):** `sorteosRules.rankOrder(env)` alimenta el sort, "tu puesto" y lo congelado; un desempate nuevo va ahí. Sin stats una
-  carga cuenta desde `dayDepositMin` ($10.000 de fábrica) y `depositsNeedBank` exige `metadata.movementId` (`_sorteoDepMatch`). Tarea
-  rechazada = `pay-reopen` sobre la MISMA tarea (`girox.reopenTask`), nunca otra reference. **No cambiar `PLATFORM_MODE` con un
+  (#264b):** `sorteosRules.rankOrder(env)` alimenta el sort, "tu puesto" y lo congelado; un desempate nuevo va ahí. Sin stats
+  SÓLO existen las cargas de `dayDepositMin` o más ($10.000 de fábrica) para TODO (#264c: días, puntos, tickets, total, elegibilidad,
+  "una carga"): toda consulta nueva de cargas del sorteo usa `_sorteoDepMatch(cfg, s)`. Tarea rechazada = `pay-reopen` sobre la MISMA
+  tarea (`girox.reopenTask`) o `pay-manual-done` ("Resuelto a mano": cierra sin pagar; después no se paga ni se reabre), nunca otra
+  reference. El estado de la tarea no se pasa por parámetro: se lee al escribir (`_sorteoPrizeTxState` / `_sorteoTaskMarkSync`). **No cambiar `PLATFORM_MODE` con un
   período en curso o premios sin pagar.** Tests:
   `node scripts/test-sorteos-{rules,server,modes,front}.js`. Detalle en ARCHITECTURE "Sorteos".
 - **Lotes con % (#198, réplica #172/#173 del gemelo, 2026-09-29):** el % de un lote lo

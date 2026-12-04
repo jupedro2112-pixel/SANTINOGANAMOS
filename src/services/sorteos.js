@@ -36,16 +36,22 @@ const NO_WAGER_DEPOSIT_MIN = 10000; // #264b: mínimo de fábrica de la carga qu
 //   · sin stats (manual / mijoker): puntos ↓ · total cargado en el período ↓ · primera carga válida ↑ · userId ↑
 function rankOrder(env) { const nw = !!(env && env.noWager); return [['points', -1], [nw ? 'depositTotal' : 'wagered', -1], ['firstDepositAt', 1], ['userId', 1]]; }
 function rankSort(order) { const o = {}; for (const [f, dir] of order) o[f] = dir; return o; }
-const _rankVal = (f, sc) => { const v = sc ? sc[f] : null; if (f === 'firstDepositAt') return v ? new Date(v) : null; if (f === 'userId') return String(v || ''); return Number(v) || 0; };
+// #264c (B-6): un campo ausente vale null y ordena como en Mongo (null es lo más BAJO: primero en ascendente, último en descendente).
+const _rankVal = (f, sc) => { const v = sc ? sc[f] : null; if (v === null || v === undefined || v === '') return null; if (f === 'firstDepositAt') { const d = new Date(v); return isNaN(d.getTime()) ? null : d; } if (f === 'userId') return String(v); const n = Number(v); return Number.isFinite(n) ? n : null; };
 // Filtro de Mongo "va ANTES que `sc`" con ese orden (lexicográfico): puesto = cuántos lo cumplen + 1.
 function rankBefore(order, sc) {
   const or = []; const eq = {};
-  for (const [f, dir] of order) { const v = _rankVal(f, sc); if (!(f === 'firstDepositAt' && v === null)) or.push(Object.assign({}, eq, { [f]: dir < 0 ? { $gt: v } : { $lt: v } })); eq[f] = v; }
+  for (const [f, dir] of order) {
+    const v = _rankVal(f, sc);
+    if (dir < 0) or.push(Object.assign({}, eq, { [f]: v === null ? { $ne: null } : { $gt: v } })); // descendente: antes van los mayores (y, si yo no tengo el dato, todos los que sí)
+    else if (v !== null) or.push(Object.assign({}, eq, { $or: [{ [f]: { $lt: v } }, { [f]: null }] })); // ascendente: antes van los menores y los que no tienen el dato
+    eq[f] = v; // { campo: null } en Mongo = null o ausente
+  }
   return { $or: or };
 }
 // El mismo orden como comparador de JS (tests y listas en memoria).
 function rankCmp(order) { return (a, b) => { for (const [f, dir] of order) { const x = _rankVal(f, a), y = _rankVal(f, b); const xn = x instanceof Date ? x.getTime() : x, yn = y instanceof Date ? y.getTime() : y; if (xn === yn) continue; if (xn === null) return -dir; if (yn === null) return dir; return (xn < yn ? -1 : 1) * dir; } return 0; }; }
-function tieText(env) { return env && env.noWager ? 'Gana quien más cargó en total en el período; si sigue igual, quien hizo antes su primera carga válida del período.' : 'Gana quien apostó más con plata real; si sigue igual, quien hizo antes su primera carga del período.'; }
+function tieText(env) { return env && env.noWager ? 'Gana quien más cargó en total en el período (en cargas que cuentan); si sigue igual, quien hizo antes su primera carga que cuenta.' : 'Gana quien apostó más con plata real; si sigue igual, quien hizo antes su primera carga del período.'; }
 // #264: capacidades del modo de plataforma que cambian las reglas y los textos (ver el encabezado). Sin `env` = todo como en girox.
 function envOf(e) {
   e = e && typeof e === 'object' ? e : {};
@@ -108,7 +114,9 @@ function normalize(saved, env) {
   for (const k of ['mensual', 'gran']) {
     out[k] = Object.assign({}, d[k], s[k] || {}); out[k].key = k; out[k].noWager = out.env.noWager; out[k].needBank = out.depositsNeedBank;
     // #264b (M2): sin stats TODO sale de las cargas ⇒ el mínimo de fábrica es más alto (NO_WAGER_DEPOSIT_MIN) para que una carga mínima
-    // repetida no saque el máximo. Sólo el valor de fábrica: lo que el owner guardó en el panel se respeta.
+    // repetida no saque el máximo. Sólo el valor de fábrica: lo que el owner guardó en el panel se respeta. #264c (B-7): el PUT guarda la
+    // config YA normalizada, así que una config guardada trae su `dayDepositMin` explícito y este default no la toca (la función nunca
+    // se desplegó con el mínimo viejo; si hubiera una guardada con $2.000, se cambia desde el panel).
     if (out.env.noWager && !(s[k] && s[k].dayDepositMin != null)) out[k].dayDepositMin = NO_WAGER_DEPOSIT_MIN;
     if (!Array.isArray(out[k].prizes) || !out[k].prizes.length) out[k].prizes = d[k].prizes;
     out[k].prizes = [0, 1, 2].map((i) => Object.assign({}, d[k].prizes[i] || { pos: i + 1, img: '🎁', name: '', value: '' }, out[k].prizes[i] || {}, { pos: i + 1, mode: i === 0 ? 'tickets' : 'ranking' }));
@@ -287,11 +295,13 @@ const fmtD = (ymd) => { const [y, m, d] = String(ymd).split('-').map(Number); re
 // Texto corto de la fórmula de puntos y tickets (lo comparten la app, el panel y la respuesta de Soporte).
 function rulesText(s) {
   const perK = (s.pts / (s.ptsPer / 1000)); const tk = s.tickets || {};
-  const depPts = '+' + s.dayDepositPts + ' puntos por cada día con una carga desde ' + money(s.dayDepositMin) + ' · +' + s.weekPts + ' puntos por cada semana con ' + s.weekActiveDays + ' días con carga';
+  // #264c (M-2): sin stats UNA sola regla: sólo existen las cargas de `dayDepositMin` o más (para días, puntos, tickets, hitos, total y elegibilidad).
+  const onlyMin = s.noWager && s.dayDepositMin > 0; const minTxt = onlyMin ? ' · sólo cuentan las cargas de ' + money(s.dayDepositMin) + ' o más (las más chicas no suman, tampoco juntando varias)' : '';
+  const depPts = '+' + s.dayDepositPts + ' puntos por cada día con una carga ' + (onlyMin ? 'de ' + money(s.dayDepositMin) + ' o más' : 'desde ' + money(s.dayDepositMin)) + ' · +' + s.weekPts + ' puntos por cada semana con ' + s.weekActiveDays + ' días con carga' + minTxt;
   const ms = s.milestones || {}; const hitos = [ms.firstDeposit > 0 && '+' + ms.firstDeposit + ' por tu primera carga del período', ms.fourWeeks > 0 && '+' + ms.fourWeeks + ' por 4 semanas seguidas con actividad', ms.tenDeposits > 0 && '+' + ms.tenDeposits + ' por 10 cargas'].filter(Boolean);
   const hitosTxt = hitos.length ? ' · hitos iguales para todos: ' + hitos.join(', ') : '';
   // #264: sin stats de la plataforma (manual / mijoker) sólo cuentan las CARGAS: se dice eso, sin nombrar lo apostado.
-  if (s.noWager) return { pts: depPts + (s.needBank ? ' · sólo cuentan las cargas por transferencia verificada por el banco' : ''), tickets: '+' + tk.activeDay + ' ticket por cada día con una carga desde ' + money(s.dayDepositMin) + hitosTxt + (hitos.length && s.dayDepositMin > 0 ? ' (para los hitos cuenta cada carga desde ' + money(s.dayDepositMin) + ')' : '') };
+  if (s.noWager) return { pts: depPts + (s.needBank ? ' · sólo cuentan las cargas por transferencia verificada por el banco' : ''), tickets: '+' + tk.activeDay + ' ticket por cada día con una carga ' + (onlyMin ? 'de ' + money(s.dayDepositMin) + ' o más' : 'desde ' + money(s.dayDepositMin)) + hitosTxt + minTxt };
   const pts = perK.toLocaleString('es-AR') + ' punto por cada $1.000 apostados con plata real (hasta ' + money(s.dayCapArs) + ' por día) · ' + depPts + (s.key === 'gran' && s.missionWeekPct ? ' · +' + s.missionWeekPct + '% por semanas con misiones' : '');
   const tickets = '1 ticket por cada ' + tk.per + ' puntos de juego del día (máximo ' + tk.dayCap + ' por día) · +' + tk.activeDay + ' ticket por cada día con carga' + hitosTxt;
   return { pts, tickets };
@@ -311,7 +321,7 @@ function terms(cfg, which, now, brand) {
   const out = [];
   out.push({ t: 'Cómo funciona, paso a paso', d: '1) Te anotás en esta pantalla (una sola vez). 2) ' + (NW ? 'Cargás como siempre: cada día con carga suma PUNTOS y te emite TICKETS numerados, que ves en la app (los hitos dan tickets extra).' : 'Cargás y jugás como siempre: cada apuesta con plata real suma PUNTOS y cada día con carga y cada ' + (s.tickets || {}).per + ' puntos de juego te emiten TICKETS numerados, que ves en la app.') + ' 3) El ' + fmtDay(p.end) + ' a las 23:59 h (hora argentina) cierra el período: se congelan el ranking y los tickets, y ' + FREEZE_H + ' h después se publica la HUELLA del sorteo. 4) El ' + rev + ' (' + REVEAL_H + ' h después del ' + pub + ') se revela la semilla y sale el ticket ganador del 1° premio; el 2° y el 3° son para los dos anotados con más puntos al cierre.' });
   out.push({ t: 'Fechas de este período', d: 'Del ' + fmtDay(p.start) + ' al ' + fmtDay(p.end) + ' (hora argentina). ' + (NW ? 'Las cargas de antes del inicio no suman.' : 'Lo jugado antes del inicio no suma.') + ' Ganadores publicados el ' + rev + '.' });
-  out.push({ t: 'Puntos (ranking)', d: NW ? rt.pts + '. Cuentan sólo tus cargas reales (los bonos y regalos no son cargas). Cada día suma una sola vez, cargues una vez o varias: lo que vale es la constancia.' : rt.pts + '. Los bonos no suman: se toma la parte de lo apostado proporcional a tus cargas reales del período (ej.: cargaste $100.000 y recibiste $50.000 de bono ⇒ cuenta 2/3 de lo apostado). El techo diario hace que la constancia valga más que una sola noche fuerte.' });
+  out.push({ t: 'Puntos (ranking)', d: NW ? rt.pts + '. Cuentan sólo tus cargas reales (los bonos y regalos no son cargas). Cada día suma una sola vez, cargues una vez o varias: lo que vale es la constancia.' + (s.dayDepositMin > 0 ? ' Con cargas menores a ' + money(s.dayDepositMin) + ' no se suman puntos ni tickets y no se puede ganar.' : '') : rt.pts + '. Los bonos no suman: se toma la parte de lo apostado proporcional a tus cargas reales del período (ej.: cargaste $100.000 y recibiste $50.000 de bono ⇒ cuenta 2/3 de lo apostado). El techo diario hace que la constancia valga más que una sola noche fuerte.' });
   out.push({ t: 'Tickets (1° premio)', d: rt.tickets + '. Cada ticket es un número correlativo que emite el sistema cuando lo ganás y queda a tu nombre: lo ves en "Mis tickets". Los tickets no se gastan ni se pierden hasta el sorteo final del período.' });
   out.push({ t: 'Premios', d: '1° premio: ' + nm(p1) + ' → se SORTEA entre todos los tickets emitidos de los anotados (más tickets, más chances; todos tienen alguna). 2° premio: ' + nm(p2) + ' y 3° premio: ' + nm(p3) + ' → para los dos anotados con más PUNTOS al cierre (el ganador del 1° no ocupa un lugar del ranking: si es el primero en puntos, el 2° y 3° pasan al siguiente). Cada premio puede cobrarse en efectivo por el valor publicado.' });
   if (mids.length) out.push({ t: 'Sorteos quincenales', d: 'Además, el ' + mids.map((x) => fmtD(x.date)).join(', el ') + ' se sortea ' + money(mids[0].amount) + ' entre todos los tickets emitidos hasta ese día (los tickets siguen valiendo para el premio mayor). Mismo método: huella publicada al empezar ese día y semilla revelada desde las ' + MID_REVEAL_HOUR + ' h.' });

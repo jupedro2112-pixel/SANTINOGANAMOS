@@ -485,9 +485,10 @@ async function settleTask(taskId, { status, by, note }) {
 /**
  * #264b Reabre una tarea RECHAZADA: la MISMA tarea (misma reference) vuelve a `pending`. Atómico (rechazada → pendiente): dos
  * llamadas a la vez ⇒ una sola la reabre; la otra recibe `alreadyOpen`. Nunca crea otra tarea. Queda anotado quién y cuándo
+ * #264c: `username` / `userId` actualizan la identidad de la tarea al reabrir.
  * (`meta.reopenedBy/At`) y el motivo del rechazo anterior (`meta.rejectedNote/By`). Emite 'created' (nota al agente + contador).
  */
-async function reopenTask(reference, { by } = {}) {
+async function reopenTask(reference, { by, username, userId } = {}) {
   const ref = String(reference || '');
   const cur = ref ? await PlatformTask.findOne({ reference: ref }).lean() : null;
   if (!cur) return { success: false, error: 'Tarea inexistente', code: 'not_found' };
@@ -495,7 +496,9 @@ async function reopenTask(reference, { by } = {}) {
   if (cur.status === 'done') return { success: false, error: 'La tarea ya está hecha', code: 'already_done', task: cur };
   const task = await PlatformTask.findOneAndUpdate(
     { reference: ref, status: 'rejected' },
-    { $set: { status: 'pending', doneBy: null, doneAt: null, note: '', 'meta.reopenedBy': by || null, 'meta.reopenedAt': new Date(), 'meta.rejectedNote': String(cur.note || '').slice(0, 500), 'meta.rejectedBy': cur.doneBy || null } },
+    { $set: { status: 'pending', doneBy: null, doneAt: null, note: '', 'meta.reopenedBy': by || null, 'meta.reopenedAt': new Date(), 'meta.rejectedNote': String(cur.note || '').slice(0, 500), 'meta.rejectedBy': cur.doneBy || null,
+      // #264c: la identidad que ve el agente es la de HOY (el cliente pudo cambiar de usuario desde que se creó la tarea)
+      ...(username ? { username: String(username) } : {}), ...(userId ? { userId: String(userId) } : {}) } },
     { new: true }
   ).lean();
   if (!task) {

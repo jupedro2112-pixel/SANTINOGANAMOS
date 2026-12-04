@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-04** (última entrada: #264b)
+> **Última actualización: 2026-12-04** (última entrada: #264c)
 
 ---
 
@@ -74,6 +74,47 @@
 
 ## Sesión 2026-12-04
 
+### 264c. 🏆 Sorteos — correcciones de la SEGUNDA revisión independiente (sobre el #264b) — SW v142 · admin-sw v83
+
+La segunda revisión del commit `60abb68` no encontró nada grave para la plata; estos puntos se corrigieron. Sigue APAGADO de fábrica.
+
+- **M-1 — índices del ranking.** `rankOrder` termina en `userId` pero los dos índices de `SorteoScore` terminaban en `firstDepositAt`
+  ⇒ Mongo ordenaba en memoria. Ahora los dos terminan en `userId: 1`. El repo no usa `syncIndexes` (Mongoose `autoIndex` sólo CREA):
+  si existieran los índices viejos quedarían sin uso, inofensivos; como Sorteos nunca se desplegó no deberían existir. No se agregó
+  ningún borrado de índices al arranque (a propósito).
+- **M-2 (+B-5) — sin stats, UNA sola regla.** Antes el día contaba por la SUMA del día y la elegibilidad por carga: dos cargas de
+  $5.000 daban puntos, tickets y "puesto #2" sin poder ganar. Ahora en manual / mijoker **sólo existen las cargas de `dayDepositMin` o
+  más** para TODO: días, puntos, tickets, hitos, `depositTotal`, `firstDepositAt`, elegibilidad, SORTEO EXTRA y el requisito "al menos
+  una carga" (por sorteo: `_sorteoDepMatch(cfg, s)` pone `amount >= mínimo`; lo usan el motor, el GET y la inscripción). Se quitó
+  `depositsAll`. Reglas, Bases, explicación, app y panel dicen lo mismo: "sólo cuentan las cargas de $X o más (las más chicas no
+  suman, tampoco juntando varias)". girox NO cambia (BUFFALOGIROX: cuentan todas, el día por la suma).
+- **B-1 — "✅ Resuelto a mano"** (`POST /api/admin/sorteos/:key/pay-manual-done`, admin general, nota obligatoria): para el premio
+  que se pagó por fuera del botón (el agente rechazó la tarea porque "ya lo cargué a mano") y para el callejón de `amount_mismatch`.
+  Cierra el premio en el acta (`paid.<userId>.manualResolved` + quién, cuándo, nota), NO acredita, NO crea ni toca tareas (la
+  rechazada queda rechazada), deja la Transaction `srt-<ref>` en `cancelled` + `metadata.manualResolved` (la crea si faltaba), mismo
+  lock que pagar / reabrir. Después `/pay` y `/pay-reopen` responden 409 `MANUAL_RESOLVED`. Se niega con la tarea pendiente o hecha, con
+  un premio ya acreditado por API y con un intento sin respuesta clara (primero "Verificar y registrar"). El confirm de "Reabrir"
+  ahora muestra quién rechazó y el motivo y pide mirar el historial; el panel ya no afirma "el premio NO se cargó".
+- **B-2 — reabrir lee al cliente:** bloqueado ⇒ no se reabre; la tarea vuelve a la bandeja con el `username` / `userId` de HOY
+  (`reopenTask(ref, { by, username, userId })`).
+- **B-3 — nada se escribe con una foto vieja de la tarea.** `_sorteoPrizeTxState(ref)` ya no recibe el estado: LEE la tarea y escribe;
+  `_sorteoTaskMarkSync(dk, uid, ref)` hace lo mismo con la marca del acta (pendiente ⇒ sin marca). Lo usan `pay-reopen` (antes borraba
+  la marca a ciegas), `_sorteoTasksFill` (ahora se espera) y el listener (un aviso tardío no pisa una reapertura). `_sorteoPrizeTx`
+  crea la Transaction con el estado que corresponde a la tarea (rechazada ⇒ `cancelled`).
+- **B-4 — se eligió la opción chica: corregir el comentario y los docs, NO tocar reportes.** `cancelled` saca el premio rechazado de
+  los reportes que filtran por estado (Datos IA y el total de regalos de por vida, `status $nin ['failed','cancelled']`); los
+  listados que no miran `status` lo siguen mostrando, con `metadata.platformTaskStatus`. No se tocó ningún reporte.
+- **B-6 — `rankBefore` / `rankCmp` con campos ausentes:** un `firstDepositAt` / total ausente ordena como en Mongo (null primero en
+  ascendente, último en descendente) y el filtro "va antes" se arma igual.
+- **B-7 — mínimo de fábrica $10.000 sin stats:** `normalize` sólo lo aplica si la config guardada no trae `dayDepositMin`; el PUT
+  guarda la config normalizada, así que una guardada siempre trae el suyo. La función nunca se desplegó con el mínimo viejo.
+- **Tests:** `test-sorteos-modes.js` suma dos cargas de $5.000 por día (sin puntos, tickets, puesto ni "carga hecha"; anotarse pide
+  "una carga de $10.000 o más"), resuelto a mano (manual y mijoker), reabrir con cliente bloqueado / renombrado y la carrera
+  reabrir-rechazar; `test-sorteos-rules.js` los textos y los campos ausentes. Verificado con mutaciones (cada corrección quitada hace
+  fallar su test). Los 19 `scripts/test-*.js` pasan.
+- **Sin verificar:** nada corrió contra un Mongo real (índices nuevos, `$or` anidado de `rankBefore`) ni contra GANAMOS / la API de
+  MIJOKER reales; el panel se probó por función, no en un navegador.
+
 ### 264b. 🏆 Sorteos — correcciones de la auditoría independiente del #264 (ranking con empates, cargas que cuentan, tarea rechazada) — SW v141 · admin-sw v82
 
 La auditoría no encontró ningún camino de pago doble en ningún modo; sí estos defectos, ya corregidos:
@@ -84,7 +125,7 @@ La auditoría no encontró ningún camino de pago doble en ningún modo; sí est
   vecinos quedan bien por la misma razón; `gapTo3 === 0` ahora viaja como `tieTo3` y la app dice "estás empatado con el 3°".
 - **M2 — sin stats (manual / mijoker), cargas mínimas sacaban el máximo.** SÓLO con `env.noWager` (girox queda igual que BUFFALOGIROX):
   una carga cuenta para `deposits` (hito de 10 cargas, 1ª carga, mínimo del SORTEO EXTRA, elegibilidad) sólo si es de `dayDepositMin` o
-  más (`depositsAll` guarda el total informativo); desempate = puntos ↓ · **total cargado en el período** ↓ · primera carga válida ↑ ·
+  más (#264c: esa regla pasó a valer para TODO y `depositsAll` se quitó); desempate = puntos ↓ · **total cargado en el período** ↓ · primera carga válida ↑ ·
   userId ↑; el `dayDepositMin` de fábrica pasa a **$10.000** (elegido: el mínimo de carga del repo es $2.000 — `minChargeARS` —, así
   que $2.000 no filtraba nada; lo que el owner guarde en el panel se respeta). Bases, reglas, explicación (`{desempate}`) y app lo dicen.
 - **M4 — opción `depositsNeedBank`** (panel, admin general, apagada de fábrica): sólo cuentan las cargas con `metadata.movementId`
@@ -94,7 +135,7 @@ La auditoría no encontró ningún camino de pago doble en ningún modo; sí est
 - **M3 — tarea rechazada en manual sin cierre.** Nuevo `POST /api/admin/sorteos/:key/pay-reopen` (admin general) +
   `ganamosPlatformService.reopenTask(reference)`: la MISMA tarea vuelve de `rejected` a `pending` (atómico; doble click / dos
   instancias ⇒ una sola), deja rastro en `meta.reopenedBy/At/rejectedNote/rejectedBy`, vuelve a la bandeja con su nota y NO se le
-  avisa de nuevo al cliente. Al rechazar, la Transaction `srt-<ref>` pasa a `status:'cancelled'` (+ `metadata.platformTaskStatus`) y
+  avisa de nuevo al cliente. Al rechazar, la Transaction `srt-<ref>` pasa a `status:'cancelled'` (+ `metadata.platformTaskStatus`; ver #264c B-4: sólo la excluyen los reportes que filtran por estado) y
   vuelve a `completed` al reabrir / hacer. La rama "ya acreditado" (`credited`) mira el estado real de la tarea antes de marcar
   `paid`. El panel muestra cada falla con su texto y su acción (TASK_REJECTED → ♻️ Reabrir tarea; AMOUNT_MISMATCH → sin "reintentá";
   sin confirmar → "Verificar y registrar") y `GET /api/admin/sorteos` lee el estado de la tarea por reference si el acta no lo tiene.

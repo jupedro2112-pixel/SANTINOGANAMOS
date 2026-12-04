@@ -2177,8 +2177,9 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
   (idempotente por índice único). Publica huellas y revela semillas en sus ventanas.
 - **Modo de plataforma (`_sorteoEnv()` = `{ noWager: PLATFORM_NO_STATS, noRollover: PLATFORM_NO_ROLLOVER, manualPay: PLATFORM_MANUAL, brand }`):**
   - `noWager` (manual, mijoker): puntos y tickets SÓLO por cargas; `_sorteoStats` no llama a la plataforma; textos sin "apostado".
-    #264b: una carga cuenta para `deposits` (hitos, mínimo del SORTEO EXTRA, elegibilidad) sólo si es de `dayDepositMin` o más (de
-    fábrica $10.000 sin stats; `depositsAll` = todas); quien queda sin cargas que cuenten pasa a 0 puntos.
+    #264c: sin stats UNA sola regla — sólo existen las cargas de `dayDepositMin` o más (de fábrica $10.000) para días, puntos,
+    tickets, hitos, `depositTotal`, `firstDepositAt`, elegibilidad, SORTEO EXTRA y el requisito "una carga" (`_sorteoDepMatch(cfg, s)`
+    filtra por monto; con stats cuentan todas); quien queda sin cargas que cuenten pasa a 0 puntos.
   - `noRollover` (manual, mijoker): `payout.rolloverX` = 0 siempre; el panel esconde el campo; textos sin "rollover".
   - `manualPay` (manual): pagar = `girox.creditGift` ⇒ PlatformTask (`flow: 'sorteo'`, `meta.sorteoDk/sorteoUserId`); el listener de
     tareas llama a `_sorteoOnTaskSettled` y deja `task.<userId>` en el acta.
@@ -2187,12 +2188,21 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
   `rankBefore` ("tu puesto" en `_sorteoRankOf`), `rankTop` (lo congelado) y `rankCmp` (tests). Con stats: puntos ↓ · apostado ↓ ·
   1ª carga ↑ · userId ↑. Sin stats: puntos ↓ · total cargado ↓ · 1ª carga válida ↑ · userId ↑. Un desempate nuevo se agrega AHÍ (y el
   texto en `tieText`), nunca en una consulta suelta: si el puesto y el orden usan criterios distintos, con empates todos ven "#1".
-- **`depositsNeedBank` (#264b, apagado de fábrica):** `_sorteoDepMatch(cfg)` suma `metadata.movementId` al filtro de cargas (motor,
+- **`depositsNeedBank` (#264b, apagado de fábrica):** `_sorteoDepMatch(cfg, s)` suma `metadata.movementId` al filtro de cargas (motor,
   requisito "una carga" del GET y de la inscripción). Protege de cargas inventadas por un agente.
-- **Tarea rechazada (manual, #264b):** el listener deja `task.<userId>` y la Transaction `srt-<ref>` en `cancelled`
-  (`_sorteoPrizeTxState`); `POST …/:key/pay-reopen` → `girox.reopenTask(ref)` devuelve la MISMA tarea a `pending` (atómico), limpia
-  la marca y la Transaction vuelve a `completed`. `_sorteoTasksFill` hace que el GET del panel lea el estado por reference si el acta
-  no lo tiene. Nunca crear otra tarea ni otra reference para el mismo premio.
+- **Tarea rechazada (manual, #264b / #264c):** el estado de la tarea se LEE siempre en el momento de escribir:
+  `_sorteoPrizeTxState(ref)` deja la Transaction `srt-<ref>` en `cancelled` (rechazada) o `completed` (pendiente / hecha) y
+  `_sorteoTaskMarkSync(dk, uid, ref)` la marca `task.<userId>` del acta (pendiente ⇒ sin marca). Los usan el listener, `pay-reopen` y
+  `_sorteoTasksFill` (GET del panel). OJO: `cancelled` sólo saca el premio de los reportes que filtran por estado (Datos IA, total de
+  regalos de por vida); el resto lo muestra con `metadata.platformTaskStatus`.
+  - `POST …/:key/pay-reopen` (admin general): lee al cliente (bloqueado ⇒ no), `girox.reopenTask(ref, { by, username, userId })`
+    devuelve la MISMA tarea a `pending` (atómico) con la identidad de hoy. Nunca crear otra tarea ni otra reference para el mismo premio.
+  - `POST …/:key/pay-manual-done` (admin general, nota obligatoria) = **"Resuelto a mano"**: el premio se pagó por fuera (o quedó en
+    `amount_mismatch`). Deja `paid.<userId>.manualResolved` y la Transaction en `cancelled` + `metadata.manualResolved`; no acredita ni
+    crea tareas. Después `/pay` y `/pay-reopen` dan 409 `MANUAL_RESOLVED`. Se niega con tarea pendiente / hecha, premio ya acreditado
+    por API o intento sin respuesta clara.
+- **Índices de `SorteoScore` (#264c):** los dos del ranking terminan en `userId` como `rankOrder`. No hay `syncIndexes`: un índice
+  viejo (sin `userId`) que existiera queda sin uso y se puede borrar a mano; no se borra nada al arrancar.
 - **⚠️ Regla de operación:** no cambiar `PLATFORM_MODE` con un período en curso o con premios sin pagar: cambian el orden del ranking,
   qué carga cuenta, los textos publicados y el camino del pago (una reference usada en un modo no figura en el libro del otro).
 - **Pago de premios en plata** (`POST /api/admin/sorteos/:key/pay`, sólo `role === 'admin'`): reference fija `vip-srt-…`; pasos

@@ -117,7 +117,7 @@ function make(MODE) {
         const o = g.get(k); o.total += t.amount; if (!byDay) { o.n++; if (t.timestamp < o.first) o.first = t.timestamp; } }
       return [...g.values()]; },
     findOne: (f) => q(() => f.$or ? (store.txs.find((t) => f.$or.some((o) => (o.id && t.id === o.id) || (o['metadata.sorteoRef'] && t.metadata.sorteoRef === o['metadata.sorteoRef']))) || null) : f['metadata.sorteoRef'] ? (store.txs.find((t) => t.metadata.sorteoRef === f['metadata.sorteoRef']) || null) : (store.deps.some((t) => match(t, f)) ? { _id: 1 } : null)),
-    updateOne: async (f, u) => { const t = store.txs.find((x) => (f.id && x.id === f.id) || (f.transactionId && x.transactionId === f.transactionId)); if (t) for (const [k, v] of Object.entries(u.$set || {})) setDot(t, k, v); return { matchedCount: t ? 1 : 0 }; },
+    updateOne: async (f, u) => { const t = store.txs.find((x) => ((f.id && x.id === f.id) || (f.transactionId && x.transactionId === f.transactionId)) && match(x, f)); if (t) for (const [k, v] of Object.entries(u.$set || {})) setDot(t, k, v); return { matchedCount: t ? 1 : 0 }; },
     create: async (d) => { if (txFail > 0) { txFail--; throw new Error('base caída'); } if (store.txs.some((t) => t.id === d.id)) throw Object.assign(new Error('E11000 id'), { code: 11000 }); store.txs.push(d); return d; }, distinct: async (fld, f) => [...new Set(store.deps.filter((t) => match(t, f)).map((t) => t[fld]))] };
   const User = { findOne: (f) => q(() => users.find((u) => u.id === f.id) || null),
     find: (f) => q(() => users.filter((u) => (!f.id || !f.id.$in || f.id.$in.includes(u.id)) && (f.$or ? (u.isBlocked === true || (Array.isArray(u.fraudFlags) && u.fraudFlags.length > 0) || (u.role && u.role !== 'user')) : (u.role === 'user' && !u.isBlocked)))) };
@@ -244,8 +244,8 @@ async function run(MODE) {
     assert.ok(/día con una carga/.test(sm.rules.text.pts) && /ticket por cada día con una carga/.test(sm.rules.text.tickets), tag + ' reglas por cargas');
     assert.ok(MODE === 'manual' ? /los carga un agente en tu usuario de GANAMOS/.test(terms) && !/se acreditan en tu saldo/.test(terms) : /se acreditan en tu saldo \(se pueden retirar\)/.test(terms) && !/agente/.test(terms), tag + ' cómo se cobra:\n' + terms);
     assert.ok(new RegExp(MODE === 'manual' ? 'GANAMOS puede anular' : 'MIJOKER puede anular').test(terms), tag + ' marca de la app en las Bases');
-    assert.ok(/Empate en puntos: Gana quien más cargó en total en el período; si sigue igual, quien hizo antes su primera carga válida/.test(terms) && sm.rules.tie === R.tieText({ noWager: true }), tag + ' #264b: el desempate que se aplica de verdad');
-    assert.ok(sm.rules.dayDepositMin === 10000 && /una carga desde \$10\.000/.test(sm.rules.text.pts) && /cargas reales de \$10\.000 o más/.test(terms), tag + ' #264b: mínimo de fábrica $10.000 sin stats, dicho en reglas y Bases:\n' + terms);
+    assert.ok(/Empate en puntos: Gana quien más cargó en total en el período \(en cargas que cuentan\); si sigue igual, quien hizo antes su primera carga que cuenta/.test(terms) && sm.rules.tie === R.tieText({ noWager: true }), tag + ' #264b: el desempate que se aplica de verdad');
+    assert.ok(sm.rules.dayDepositMin === 10000 && /una carga de \$10\.000 o más/.test(sm.rules.text.pts) && /sólo cuentan las cargas de \$10\.000 o más/.test(sm.rules.text.pts) && /cargas reales de \$10\.000 o más/.test(terms), tag + ' #264b: mínimo de fábrica $10.000 sin stats, dicho en reglas y Bases:\n' + terms);
   } else {
     assert.ok(/apostados con plata real/.test(sm.rules.text.pts) && /ROLLOVER x3/.test(terms) && /Los bonos no suman/.test(terms), tag + ' con stats: lo de siempre');
     assert.ok(sm.rules.dayDepositMin === 2000 && /Gana quien apostó más con plata real/.test(terms) && !/o más en el período/.test(terms), tag + ' girox igual que BUFFALOGIROX (mínimo $2.000, desempate por lo apostado)');
@@ -308,6 +308,17 @@ async function run(MODE) {
     assert.ok(/Te acreditamos \$200\.000/.test(m) && /Ya está en tu saldo/.test(m) && !/rollover|agente|GANAMOS|\{/i.test(m), tag + ' aviso: ' + m);
     assert.ok(!store.txs[0].metadata.platformTaskStatus && !TASKS.length);
     r = await call('POST /api/admin/sorteos/:key/pay-reopen', payReq); assert.strictEqual(r.status, 400, tag + ' reabrir tarea: sólo existe en manual');
+    // #264c (B-1): "Resuelto a mano" también cierra el callejón de amount_mismatch; nunca un premio ya acreditado ni uno sin respuesta clara
+    { const mdone = (note) => call('POST /api/admin/sorteos/:key/pay-manual-done', Object.assign({}, payReq, { body: Object.assign({}, payReq.body, { note }) }));
+      r = await mdone('pagado a mano por caja'); assert.ok(r.status === 409 && r.out.code === 'ALREADY_CREDITED' && !acta().paid.u1.manualResolved, tag + ' #264c: ya acreditado no se cierra a mano: ' + JSON.stringify(r.out));
+      const snap = JSON.stringify(acta()); const txKeep = store.txs.splice(0); const nInc = incomes().length, nCalls = api.calls.length, nOps = OPS.length;
+      acta().paid = undefined; acta().credited = undefined; acta().payErr = { u1: { code: 'UNKNOWN_OUTCOME', unknown: true, error: 'x' } };
+      r = await mdone('pagado a mano por caja'); assert.ok(r.status === 409 && r.out.code === 'UNKNOWN_OUTCOME' && !acta().paid, tag + ' #264c: sin respuesta clara primero se verifica: ' + JSON.stringify(r.out));
+      acta().payErr = { u1: { code: 'AMOUNT_MISMATCH', error: 'x' } }; r = await mdone('pagado a mano por caja el 16/12');
+      assert.ok(r.status === 200 && acta().paid.u1.manualResolved === true && !(acta().payErr && acta().payErr.u1) && store.txs.length === 1 && store.txs[0].status === 'cancelled' && store.txs[0].metadata.manualResolved === true, tag + ' #264c: amount_mismatch cerrado a mano: ' + JSON.stringify([r.out, store.txs[0]]));
+      const gc = girox.calls; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'MANUAL_RESOLVED' && girox.calls === gc, tag + ' #264c: cerrado a mano ⇒ pagar se niega sin llamar a la plataforma');
+      assert.ok(incomes().length === nInc && api.calls.length === nCalls && OPS.length === nOps, tag + ' #264c: cerrar a mano no llama a la plataforma ni crea operaciones');
+      store.config.sorteodraws[dk] = JSON.parse(snap); store.txs.length = 0; store.txs.push(...txKeep); }
   }
   if (MODE === 'manual') {
     const reopen = (rq) => call('POST /api/admin/sorteos/:key/pay-reopen', rq || payReq); const tx = () => store.txs[0]; const t = TASKS[0];
@@ -323,21 +334,57 @@ async function run(MODE) {
     assert.ok(store.sysMsgs.length === 0, tag + ' rechazada: al cliente no se le dice "ya te cargamos"');
     // el listener no pudo escribir el acta ⇒ el panel igual muestra el estado REAL (lo lee por la reference) y lo deja escrito
     delete acta().task; r = await call('GET /api/admin/sorteos'); const shown = r.out.sorteos.gran.midDraws[0].draw.task;
-    assert.ok(shown && shown.u1.status === 'rejected' && shown.u1.late === true && shown.u1.note === 'no existe en GANAMOS', tag + ' #264b panel: estado de la tarea por reference: ' + JSON.stringify(shown)); await new Promise((res) => setImmediate(res)); assert.ok(acta().task && acta().task.u1.status === 'rejected', tag + ' …y queda escrito en el acta');
+    assert.ok(shown && shown.u1.status === 'rejected' && shown.u1.late === true && shown.u1.note === 'no existe en GANAMOS', tag + ' #264b panel: estado de la tarea por reference: ' + JSON.stringify(shown)); assert.ok(acta().task && acta().task.u1.status === 'rejected' && tx().status === 'cancelled', tag + ' …y queda escrito en el acta ANTES de responder (#264c: se espera)');
+    // #264c (B-3): la Transaction nace con el estado de la tarea de HOY (rechazada ⇒ cancelled), no siempre `completed`
+    { const keep = store.txs.splice(0); const made = await ctx._sorteoPrizeTx({ user: { id: 'u1', username: 'lalodj' }, amount: 200000, label: 'x', ref, key: 'gran', periodKey: '2026-12-01_2027-01-31', kind: 'mid', date: '2026-12-15', credit: {}, txId: t._id, admin: { userId: 'a', username: 'lalodj' } });
+      assert.ok(made && store.txs.length === 1 && store.txs[0].status === 'cancelled' && store.txs[0].metadata.platformTaskStatus === 'rejected', tag + ' #264c B-3: Transaction creada con la tarea rechazada ⇒ cancelled: ' + JSON.stringify(store.txs[0])); store.txs.length = 0; store.txs.push(...keep); }
     // se perdió la marca `paid` (queda `credited`): pagar NO marca pagado con la tarea rechazada
     const paidSaved = acta().paid; delete acta().paid; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
     assert.ok(r.status === 409 && r.out.code === 'TASK_REJECTED' && /Reabrir tarea/.test(r.out.error) && acta().payErr.u1.code === 'TASK_REJECTED' && !acta().paid && TASKS.length === 1 && store.txs.length === 1, tag + ' #264b rama "ya acreditado": tarea rechazada ⇒ 409, no se marca: ' + JSON.stringify(r.out));
     delete acta().credited; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'TASK_REJECTED' && !acta().paid && TASKS.length === 1, tag + ' sin ninguna marca: la tarea rechazada tampoco se marca');
     // REABRIR (#264b): la MISMA tarea vuelve a pendiente; nunca otra tarea ni otra Transaction
     r = await reopen(Object.assign({}, payReq, { user: { userId: 'd', username: 'dep', role: 'depositor' } })); assert.strictEqual(r.status, 403, tag + ' reabrir: sólo admin general');
-    const msgsB = store.msgs.length; r = await reopen();
+    // #264c (B-2): cuenta bloqueada ⇒ no se reabre; y al reabrir la tarea lleva el usuario de HOY
+    { const u = users.find((x) => x.id === 'u1'); u.isBlocked = true; r = await reopen(); assert.ok(r.status === 400 && /bloqueada/.test(r.out.error) && t.status === 'rejected' && tx().status === 'cancelled', tag + ' #264c B-2: bloqueado no se reabre: ' + JSON.stringify(r.out)); u.isBlocked = false; u.username = 'lalodj_nuevo'; }
+    assert.strictEqual(t.username, 'lalodj', tag + ' la tarea nació con el usuario viejo');
+    const msgsB = store.msgs.length; r = await reopen(); users.find((x) => x.id === 'u1').username = 'lalodj';
+    assert.ok(t.username === 'lalodj_nuevo' && t.userId === 'u1' && r.out.taskStatus === 'pending', tag + ' #264c B-2: reabierta con el usuario de HOY: ' + t.username);
     assert.ok(r.status === 200 && r.out.reopened === true && r.out.needsPay === true && r.out.taskId === t._id && TASKS.length === 1 && t.status === 'pending' && t.doneBy === null && t.meta.reopenedBy === 'lalodj' && t.meta.rejectedNote === 'no existe en GANAMOS' && t.meta.rejectedBy === 'agente1' && t.meta.sorteoDk === dk, tag + ' reabierta: misma tarea, pendiente, con el rastro: ' + JSON.stringify(t));
     assert.ok(store.txs.length === 1 && tx().status === 'completed' && tx().metadata.platformTaskStatus === 'pending' && !(acta().task && acta().task.u1) && !(acta().payErr && acta().payErr.u1) && store.msgs.length === msgsB, tag + ' reabierta: UNA Transaction (vuelve a pendiente), acta limpia, sin avisarle de nuevo al cliente');
     assert.ok(nNotes(/PENDIENTE EN GANAMOS — Regalo de \$200\.000/) === 2, tag + ' reabierta: vuelve a la bandeja con su nota al agente');
     r = await reopen(); assert.ok(r.status === 200 && r.out.alreadyOpen === true && r.out.reopened === false && TASKS.length === 1 && nNotes(/PENDIENTE EN GANAMOS/) === 2, tag + ' doble click en reabrir: no hace nada de nuevo');
     r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 200 && r.out.paid.manual === true && r.out.paid.taskId === t._id && TASKS.length === 1 && store.txs.length === 1, tag + ' con la marca perdida: reabrir + mandar de nuevo ⇒ marcado sobre la MISMA tarea: ' + JSON.stringify(r.out));
+    const mdone = (body, user) => call('POST /api/admin/sorteos/:key/pay-manual-done', Object.assign({}, payReq, { body: Object.assign({}, payReq.body, body || {}) }, user ? { user } : {}));
+    r = await mdone({ note: 'ya se lo cargué a mano' }); assert.ok(r.status === 409 && r.out.code === 'TASK_PENDING' && !acta().paid.u1.manualResolved, tag + ' #264c B-1: con la tarea PENDIENTE no se cierra a mano: ' + JSON.stringify(r.out));
     // la rechaza otra vez; dos "reabrir" a la vez (dos pestañas / dos instancias) ⇒ una sola la reabre
     st = await manualSvc.settleTask(t._id, { status: 'rejected', by: 'agente2', note: 'otra vez' }); assert.ok(st.success && acta().task.u1.status === 'rejected' && tx().status === 'cancelled');
+    // #264c (B-3): entre el "reabrir" y la escritura del acta, un agente rápido la rechaza OTRA vez ⇒ queda lo que la tarea ES (rechazada), no "pendiente"
+    { const snap = JSON.stringify([t, acta(), tx()]); const orig = ctx.girox.reopenTask;
+      ctx.girox.reopenTask = async (...a) => { const o = await orig(...a); await manualSvc.settleTask(t._id, { status: 'rejected', by: 'agente3', note: 'ya se lo cargué a mano ayer' }); return o; };
+      acta().payErr = { u1: { code: 'TASK_REJECTED', error: 'x' } }; r = await reopen(); ctx.girox.reopenTask = orig;
+      assert.ok(r.status === 200 && r.out.taskStatus === 'rejected' && t.status === 'rejected' && acta().task.u1.status === 'rejected' && acta().task.u1.by === 'agente3' && tx().status === 'cancelled' && tx().metadata.platformTaskStatus === 'rejected' && tx().metadata.platformTaskBy === 'agente3' && acta().payErr.u1, tag + ' #264c B-3: carrera reabrir/rechazar ⇒ acta y Transaction dicen RECHAZADA: ' + JSON.stringify([r.out, acta().task, tx().status]));
+      // un aviso viejo del listener ("done") que llega tarde no pisa el estado real
+      await ctx._sorteoOnTaskSettled('done', { _id: t._id, reference: ref, doneBy: 'viejo', meta: t.meta }); assert.ok(acta().task.u1.status === 'rejected' && tx().status === 'cancelled', tag + ' #264c B-3: aviso tardío no pisa');
+      // --- #264c (B-1) RESUELTO A MANO: el agente la rechazó porque ya lo había cargado por fuera
+      const nT = TASKS.length, nC = api.calls.length, nS = store.sysMsgs.length, calls0 = ctx.girox.calls;
+      r = await mdone({ note: 'se lo cargó agente3 a mano el 16/12' }, { userId: 'd', username: 'dep', role: 'depositor' }); assert.strictEqual(r.status, 403, tag + ' resuelto a mano: sólo admin general');
+      r = await mdone({ note: ' ' }); assert.ok(r.status === 400 && /nota/.test(r.out.error), tag + ' resuelto a mano: nota obligatoria');
+      r = await mdone({ note: 'x', userId: 'u2' }); assert.strictEqual(r.status, 400, tag + ' resuelto a mano: nota corta / no ganador');
+      r = await mdone({ note: 'se lo cargó agente3 a mano el 16/12' });
+      assert.ok(r.status === 200 && r.out.success && acta().paid.u1.manualResolved === true && acta().paid.u1.by === 'lalodj' && acta().paid.u1.note === 'se lo cargó agente3 a mano el 16/12' && acta().paid.u1.taskStatus === 'rejected' && acta().paid.u1.taskBy === 'agente3' && !(acta().payErr && acta().payErr.u1), tag + ' #264c B-1: cerrado en el acta: ' + JSON.stringify([r.out, acta().paid]));
+      assert.ok(TASKS.length === nT && t.status === 'rejected' && t.doneBy === 'agente3' && ctx.girox.calls === calls0 && api.calls.length === nC && store.sysMsgs.length === nS && store.txs.length === 1, tag + ' #264c B-1: ni tarea nueva, ni acreditación, ni aviso al cliente; la rechazada queda rechazada');
+      assert.ok(tx().status === 'cancelled' && tx().metadata.manualResolved === true && tx().metadata.manualBy === 'lalodj' && tx().metadata.manualNote === 'se lo cargó agente3 a mano el 16/12', tag + ' #264c B-1: Transaction en estado final verdadero: ' + JSON.stringify(tx()));
+      assert.ok(nNotes(/RESUELTO A MANO/) === 1, tag + ' nota interna en el chat');
+      r = await reopen(); assert.ok(r.status === 409 && r.out.code === 'MANUAL_RESOLVED' && t.status === 'rejected', tag + ' #264c B-1: después NO se reabre: ' + JSON.stringify(r.out));
+      r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'MANUAL_RESOLVED' && TASKS.length === nT && ctx.girox.calls === calls0, tag + ' #264c B-1: después NO se paga: ' + JSON.stringify(r.out));
+      r = await mdone({ note: 'otra nota distinta' }); assert.ok(r.status === 200 && r.out.alreadyDone === true && acta().paid.u1.note === 'se lo cargó agente3 a mano el 16/12', tag + ' repetirlo no cambia nada');
+      await ctx._sorteoPrizeTxState(ref); assert.ok(tx().status === 'cancelled' && tx().metadata.manualResolved === true, tag + ' una sincronización posterior no toca la Transaction cerrada');
+      r = await call('GET /api/admin/sorteos'); assert.ok(r.out.sorteos.gran.midDraws[0].draw.paid.u1.manualResolved === true, tag + ' el panel lo ve cerrado');
+      // sin Transaction previa (marca perdida): se crea ya cerrada
+      { const back = JSON.parse(snap); acta().paid = undefined; store.txs.length = 0; r = await mdone({ note: 'pagado por caja el 17/12' });
+        assert.ok(r.status === 200 && store.txs.length === 1 && tx().id === 'srt-' + ref && tx().status === 'cancelled' && tx().metadata.manualResolved === true && tx().type === 'bonus' && TASKS.length === nT, tag + ' #264c B-1: sin Transaction ⇒ se crea cerrada: ' + JSON.stringify(tx()));
+        // vuelta atrás a la foto (rechazada por agente2, con `paid`) para seguir el recorrido de siempre
+        for (const k of Object.keys(t)) if (!(k in back[0])) t[k] = undefined; Object.assign(t, back[0]); t.doneAt = back[0].doneAt ? new RealDate(back[0].doneAt) : null; store.config.sorteodraws[dk] = back[1]; store.txs.length = 0; store.txs.push(back[2]); } }
     const both = await Promise.all([reopen(), reopen()]); assert.ok(both.filter((x) => x.status === 200 && x.out.reopened).length === 1 && both.every((x) => x.status === 200 || x.status === 409) && TASKS.length === 1 && t.status === 'pending' && store.txs.length === 1, tag + ' dos reabrir a la vez: una sola: ' + JSON.stringify(both.map((x) => [x.status, x.out.reopened, x.out.alreadyOpen])));
     const direct = await Promise.all([manualSvc.reopenTask(ref, { by: 'a' }), manualSvc.reopenTask(ref, { by: 'b' })]); assert.ok(direct.every((x) => x.success && x.alreadyOpen), tag + ' reopenTask sobre una pendiente: alreadyOpen');
     assert.ok(acta().paid.u1.taskId === t._id && !(acta().task && acta().task.u1), tag + ' con `paid` presente reabrir no lo toca');
@@ -357,6 +404,8 @@ async function run(MODE) {
   add('t3', 'tomastres'); dep('t3', 'tomastres', 30000, '2026-12-14T20:00:00Z', { metadata: { movementId: 'mv-t3' } });
   add('t5a', 'gemeloa'); dep('t5a', 'gemeloa', 20000, '2026-12-14T12:00:00Z'); add('t5b', 'gemelob'); dep('t5b', 'gemelob', 20000, '2026-12-14T12:00:00Z');
   add('t4', 'hormiga'); for (let i = 0; i < 12; i++) dep('t4', 'hormiga', 1000, '2026-12-13T1' + (i % 10) + ':0' + (i % 6) + ':00Z');
+  // #264c (M-2): dos cargas de $5.000 por día, tres días (suman $10.000 por día, pero ninguna llega al mínimo)
+  add('t6', 'mitades'); for (const day of ['12', '13', '14']) { dep('t6', 'mitades', 5000, '2026-12-' + day + 'T14:00:00Z'); dep('t6', 'mitades', 5000, '2026-12-' + day + 'T16:00:00Z'); }
   for (let i = 1; i <= 20; i++) { const id = 'f' + String(i).padStart(2, '0'); add(id, 'relleno' + id); dep(id, 'relleno' + id, 15000, '2026-12-14T13:' + String(i).padStart(2, '0') + ':00Z'); }
   for (const d0 of store.deps) if (d0.userId === 'u1') d0.metadata = { movementId: 'mv-' + d0.timestamp.getTime() }; // las de lalodj vienen del banco (para depositsNeedBank, más abajo)
   delete store.config.srtlock_tick; r = await call('POST /api/admin/sorteos/recalc'); assert.ok(r.out.success); assert.ok(!store.config.sorteodiag.lastError, tag + ' tick con más clientes: ' + JSON.stringify(store.config.sorteodiag));
@@ -365,13 +414,13 @@ async function run(MODE) {
   // orden esperado, escrito ACÁ a mano (independiente de sorteosRules.rankOrder)
   const second = NW ? 'depositTotal' : 'wagered'; const ms = (x) => new RealDate(x).getTime();
   const expected = rows.slice().sort((x, y) => (y.points - x.points) || (y[second] - x[second]) || (ms(x.firstDepositAt) - ms(y.firstDepositAt)) || (x.userId < y.userId ? -1 : 1)).map((x) => x.userId);
-  assert.strictEqual(expected.length, 28, tag + ' 28 con puntos'); assert.deepStrictEqual(rows.slice().sort(R.rankCmp(R.rankOrder({ noWager: NW }))).map((x) => x.userId), expected, tag + ' rankCmp = el orden esperado');
+  const NP = NW ? 27 : 29; assert.strictEqual(expected.length, NP, tag + ' ' + NP + ' con puntos (sin stats: ni el de las cargas de $1.000 ni el de las dos de $5.000 por día)'); assert.deepStrictEqual(rows.slice().sort(R.rankCmp(R.rankOrder({ noWager: NW }))).map((x) => x.userId), expected, tag + ' rankCmp = el orden esperado');
   if (NW) assert.deepStrictEqual(expected.slice(0, 7), ['u1', 't3', 'u2', 't2', 't1', 't5a', 't5b'], tag + ' sin stats: puntos ↓ · total cargado ↓ · primera carga ↑ · userId ↑: ' + expected.join(','));
-  if (NW) assert.strictEqual(expected[27], 't4', tag + ' el de las cargas de $1.000 queda último entre los de 10 pts');
+  if (NW) assert.ok(!expected.includes('t4') && !expected.includes('t6'), tag + ' #264c M-2: las cargas menores al mínimo no dan puesto');
   const pubOf = async (id) => { const o = await call('GET /api/sorteos', { user: { userId: id, username: (users.find((u) => u.id === id) || {}).username, role: 'user' } }); return o.out.sorteos.find((x) => x.key === 'mensual'); };
   const seen = new Set();
   for (const id of expected) { const mine = await pubOf(id); assert.strictEqual(mine.me.rank, expected.indexOf(id) + 1, tag + ' #264b "tu puesto" de ' + id + ' (con empates): ' + mine.me.rank + ' ≠ ' + (expected.indexOf(id) + 1)); seen.add(mine.me.rank); }
-  assert.strictEqual(seen.size, 28, tag + ' 28 puestos DISTINTOS (antes, con empate, todos veían el mismo)');
+  assert.strictEqual(seen.size, NP, tag + ' ' + NP + ' puestos DISTINTOS (antes, con empate, todos veían el mismo)');
   { const one = await pubOf(expected[0]); assert.deepStrictEqual(one.top.map((x) => x.rank), Array.from({ length: 20 }, (_, i) => i + 1)); assert.ok(one.top[0].me && one.near.length === 0, tag + ' el top 20 sale en el mismo orden'); }
   { const who = expected[22]; const mine = await pubOf(who); // puesto 23: fuera del top 20 ⇒ vecinos reales (2 arriba y 2 abajo)
     assert.deepStrictEqual(mine.near.map((x) => x.rank), [21, 22, 23, 24, 25], tag + ' vecinos: puestos ' + JSON.stringify(mine.near.map((x) => x.rank))); assert.ok(mine.near[2].me && mine.near.filter((x) => x.me).length === 1, tag + ' yo en el medio de mis vecinos');
@@ -383,7 +432,12 @@ async function run(MODE) {
   // --- #264b cargas que cuentan
   const t4 = sc('t4', 'mensual');
   if (NW) {
-    assert.ok(t4.points === 10 && t4.deposits === 0 && t4.depositsAll === 12 && t4.depositDays === 1 && t4.eligible === false && t4.ticketsMilestones === 0 && !tks('t4', 'mensual').some((x) => x.reason === 'hito'), tag + ' sin stats: 12 cargas de $1.000 NO son "10 cargas" (ni hito, ni SORTEO EXTRA, ni elegible): ' + JSON.stringify(t4));
+    // #264c (M-2): UNA regla. Ni puntos, ni tickets, ni total, ni elegible, ni "tenés una carga": para el sorteo esas cargas no existen.
+    for (const id of ['t4', 't6']) { const x = sc(id, 'mensual'); assert.ok(!x || (x.points === 0 && x.deposits === 0 && x.depositTotal === 0 && x.depositDays === 0 && x.tickets === 0 && x.eligible === false), tag + ' #264c M-2: ' + id + ' sin nada: ' + JSON.stringify(x)); assert.strictEqual(tks(id, 'mensual').length, 0, tag + ' #264c M-2: ' + id + ' sin tickets');
+      const mine = await pubOf(id); assert.ok(mine.me.checks.deposit === false && !mine.me.rank && !(mine.me.points > 0), tag + ' #264c M-2: ' + id + ' en la app: sin carga que cuente, sin puesto: ' + JSON.stringify(mine.me)); }
+    { const mine = await pubOf('t6'); const all = mine.terms.map((x) => x.d).join(' ') + mine.rules.text.pts + mine.rules.text.tickets; assert.ok(/sólo cuentan las cargas de \$10\.000 o más \(las más chicas no suman, tampoco juntando varias\)/.test(all) && /al menos una carga real de \$10\.000 o más/.test(all), tag + ' #264c M-2: los textos dicen la misma regla'); }
+    { users.push({ id: 't7', username: 'sinanotar', role: 'user', fcmTokens: [] }); dep('t7', 'sinanotar', 5000, '2026-12-14T14:00:00Z'); dep('t7', 'sinanotar', 5000, '2026-12-14T16:00:00Z');
+      const j = await call('POST /api/sorteos/:key/join', { params: { key: 'mensual' }, body: {}, user: { userId: 't7', username: 'sinanotar', role: 'user' } }); assert.ok(j.status === 400 && /carga de \$10\.000 o más/.test(JSON.stringify(j.out)), tag + ' #264c M-2: anotarse pide una carga del mínimo o más: ' + JSON.stringify(j.out)); }
     assert.ok(sc('t1', 'mensual').deposits === 1 && sc('t1', 'mensual').eligible === true && sc('u1', 'mensual').deposits === 4, tag + ' las cargas desde el mínimo cuentan');
     assert.strictEqual(store.scores.filter((x) => x.key === 'mensual' && ctx._sorteoExtraFilter(Object.assign({ key: 'mensual' }, { extra: { minDeposits: 10 } }), '2026-12') && x.deposits >= 10).length, 0, tag + ' nadie llega al SORTEO EXTRA con cargas mínimas');
     // depositsNeedBank: sólo cuentan las cargas vinculadas a un movimiento del banco
@@ -395,9 +449,9 @@ async function run(MODE) {
     const two = await pubOf('t3'); assert.ok(two.me.rank === 2 && two.rules.needBank === true && /transferencia verificada por el banco/.test(two.rules.text.pts) && /Sólo cuentan las cargas por transferencia verificada por el banco/.test(two.terms.map((x) => x.d).join(' ')), tag + ' depositsNeedBank: puesto y textos');
     r = await call('GET /api/sorteos', { user: { userId: 't1', username: 'tomasuno', role: 'user' } }); assert.strictEqual(r.out.sorteos[0].me.checks.deposit, false, tag + ' depositsNeedBank: sin carga por el banco no cumple "al menos una carga"');
   } else {
-    assert.ok(t4.deposits === 12 && t4.ticketsMilestones > 0 && sc('u1', 'mensual').deposits === 4, tag + ' girox como BUFFALOGIROX: cuentan todas las cargas: ' + JSON.stringify(t4));
+    assert.ok(t4.deposits === 12 && t4.ticketsMilestones > 0 && sc('u1', 'mensual').deposits === 4 && sc('t6', 'mensual').deposits === 6 && sc('t6', 'mensual').depositDays === 3 && sc('t6', 'mensual').eligible === true, tag + ' girox como BUFFALOGIROX: cuentan todas las cargas: ' + JSON.stringify(t4));
   }
   flags.sorteos = false; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.strictEqual(r.status, 404, tag + ' apagar de nuevo');
-  console.log('✔ ' + MODE.padEnd(7) + ' · motor: ' + (NW ? 'puntos y tickets SÓLO por cargas (0 consultas de lo apostado)' : 'puntos y tickets con lo apostado') + ' · textos según el modo · pago: ' + (MODE === 'manual' ? 'adaptador + listener REALES: tarea para el agente, rechazo, REABRIR (1 tarea, 1 Transaction)' : MODE === 'mijoker' ? 'mijokerService REAL: amount_mismatch / in_progress / unknown_outcome frenan, conciliación (1 acreditación)' : 'bono con rollover propio (1 acreditación)') + ' · ranking con empates (28 puestos distintos)' + (NW ? ' · cargas mínimas no cuentan · depositsNeedBank' : '') + ' · pasos + doble click');
+  console.log('✔ ' + MODE.padEnd(7) + ' · motor: ' + (NW ? 'puntos y tickets SÓLO por cargas (0 consultas de lo apostado)' : 'puntos y tickets con lo apostado') + ' · textos según el modo · pago: ' + (MODE === 'manual' ? 'adaptador + listener REALES: tarea para el agente, rechazo, REABRIR (1 tarea, 1 Transaction)' : MODE === 'mijoker' ? 'mijokerService REAL: amount_mismatch / in_progress / unknown_outcome frenan, conciliación (1 acreditación)' : 'bono con rollover propio (1 acreditación)') + ' · ranking con empates' + (NW ? ' · UNA regla: sólo las cargas del mínimo o más · depositsNeedBank' : '') + (MODE === 'manual' ? ' · resuelto a mano · reabrir con usuario de hoy y sin pisar estados' : '') + ' · pasos + doble click');
 }
 (async () => { for (const mode of ['manual', 'mijoker', 'girox']) await run(mode); console.log('MODES OK'); })().catch((e) => { realErr('❌', e.stack || e.message); process.exit(1); });
