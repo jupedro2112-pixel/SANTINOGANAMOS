@@ -12647,7 +12647,9 @@ async function initializeData() {
     if (!adminInitialPassword) {
       logger.warn('⚠️ No se creó el admin inicial porque ADMIN_PASSWORD no está configurado. Crealo manualmente vía API o configura la variable de entorno.');
     } else {
-      const adminPassword = await bcrypt.hash(adminInitialPassword, 12);
+      // #264d (prueba real, igual que BUFFALOGIROX #225): la clave va EN CLARO al create — el pre-save del modelo ya la hashea. Antes se
+      // hasheaba dos veces y el admin inicial de una base nueva no podía entrar ("Credenciales inválidas").
+      const adminPassword = adminInitialPassword;
       // try/catch a propósito: si la base YA tiene un admin con accountNumber
       // ADMIN001 pero OTRO username (típico: se cambió ADMIN_USERNAME en el env
       // apuntando a una base ya sembrada), el create choca con E11000 y ANTES
@@ -29193,6 +29195,14 @@ async function _sorteoEligibleTickets(key, periodKey, joinedBy) {
   const [tks, ents] = await Promise.all([SorteoTicket.find({ key, periodKey }).select('n userId username').lean(), SorteoEntry.find({ key, joinedAt: { $lte: joinedBy } }).select('userId').lean()]);
   const joined = new Set(ents.map((e) => e.userId)); const holders = [...new Set(tks.map((t) => t.userId))].filter((u) => joined.has(u));
   const why = await _sorteoBadWhy(holders); const names = new Map(tks.map((t) => [t.userId, t.username]));
+  // #264d (prueba real): sin stats los tickets salen de las CARGAS, y un ticket ya emitido no se retira. Si la carga que lo dio fue
+  // rechazada después por el agente (o dejó de contar), el cliente quedaba sin puntos pero su ticket seguía entrando al sorteo del
+  // 1° premio y de los quincenales. Acá se deja afuera a quien HOY no tiene ninguna carga que cuente en el período (puntaje con
+  // `deposits` 0). Sin puntaje guardado no se excluye (ante la duda, juega). Con stats (girox) queda como en BUFFALOGIROX.
+  if (PLATFORM_NO_STATS && holders.length) {
+    const scs = await SorteoScore.find({ key, periodKey, userId: { $in: holders } }).select('userId deposits').lean();
+    for (const sc of scs) if (!(Number(sc.deposits) >= 1) && !why.has(sc.userId)) why.set(sc.userId, 'sin cargas válidas en el período (rechazadas o debajo del mínimo)');
+  }
   return { total: tks.length, list: tks.filter((t) => joined.has(t.userId) && !why.has(t.userId)).map((t) => t.n).sort((a, b) => a - b), excluded: _sorteoExcludedList(why, names), excludedCount: why.size };
 }
 // #264b (M1/M2): el ORDEN del ranking sale de UN lugar (`sorteosRules.rankOrder`, según el modo): lo usan todos los `.sort()` de abajo, el

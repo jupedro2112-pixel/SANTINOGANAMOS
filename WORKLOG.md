@@ -5,6 +5,7 @@
 > negocio y pendientes que NO se ven leyendo el código.
 >
 > **Última actualización: 2026-12-04** (última entrada: #264c)
+- **#264d (prueba real de punta a punta: server real ×2 + mongod real + plataformas simuladas, 3 modos — 165/167 manual, 152/153 mijoker, 124/125 girox):** dos errores hallados y corregidos. (1) Sin stats, el ticket de una carga que el agente RECHAZÓ después seguía entrando a la lista congelada del 1° premio y de los quincenales (el puntaje sí bajaba): `_sorteoEligibleTickets` ahora deja afuera a quien no tiene ninguna carga que cuente en el período (`SorteoScore.deposits` 0; sin puntaje guardado no se excluye; girox igual que BUFFALOGIROX). (2) Previo a Sorteos: el admin inicial de una base NUEVA no podía entrar (la clave se hasheaba dos veces: `bcrypt.hash` + pre-save) — igual que BUFFALOGIROX #225. Observaciones sin corregir: el aviso semanal invita a anotarse a quien sólo tiene cargas debajo del mínimo; el reenvío de webhooks hgcash tiene por default `www.autoreembolsos.com` cuando no hay `HGCASH_FANOUT_URL` (confirmar con el owner si es lo querido en esta app).
 
 ---
 
