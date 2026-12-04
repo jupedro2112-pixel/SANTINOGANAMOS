@@ -680,6 +680,20 @@ async function _moneyOp({ kind, operation, username, amount, description, refere
       }
       // No figura: no se acreditó → se vuelve a mandar con la misma reference.
     }
+    // #263b (auditoría): UNA reference = UN monto. Un reintento con OTRO monto (p. ej. el `-bonus` de una carga cuyo bono se
+    // recalculó) NO se manda: el libro mayor seguiría con el monto viejo, así que la conciliación por historial buscaría el
+    // monto equivocado (un timeout del reintento quedaría "no figura" ⇒ reintento ⇒ acreditación DOBLE) y _depositDupBonus
+    // informaría un bono que no fue. Se rechaza en vez de pisar el monto porque con `idempotency-key` (#232) el proveedor
+    // puede devolver lo que guardó del primer intento: el monto real quedaría distinto del anotado. El llamador lo ve como
+    // fallo común (en la carga: `bonusFailed` ⇒ aviso para aplicarlo a mano).
+    if (!_sameAmount(op.amount, amount)) {
+      if (op.status === 'unknown') {
+        // Ya se confirmó arriba que NO figura en el historial: no se acreditó.
+        op = await _markStatus(op, 'failed', { error: 'No figura en el historial de la plataforma: no se acreditó', errorCode: 'not_in_history' });
+      }
+      logger.error(`[mijoker] ${kind}(${username}) ref=${reference} — reintento RECHAZADO: el monto cambió ($${op.amount} → $${amount})`);
+      return { success: false, error: `Esa operación ya se había intentado por $${op.amount} y ahora llegó por $${amount}: no se reintenta con otro monto. Hacela a mano si corresponde.`, code: 'amount_mismatch', retryable: false };
+    }
     const re = await PlatformOp.findOneAndUpdate(
       { reference, status: { $in: ['failed', 'unknown'] } },
       { $set: { status: 'pending', startedAt: now, finishedAt: null, error: null, errorCode: null, httpStatus: null }, $inc: { attempts: 1 } },

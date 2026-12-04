@@ -3696,13 +3696,15 @@ async function handleDeposit() {
         // Si el backend reporta que el bonus se solicitó pero no se aplicó
         // en JUGAYGANA, mostramos un toast destacado al agente para que sepa
         // que tiene que reintentar el bonus manualmente. La carga sí entró.
+        // #263b: el bono que cuenta es el que aplicó el SERVER (bono pendiente / general: `autoBonus`), no el del campo.
+        const _appliedBonus = (data.autoBonus && Number(data.autoBonus.total) > 0) ? Number(data.autoBonus.total) : bonus;
         if (data.bonusRequested === true && data.bonusApplied === false) {
             showToast(
-                `⚠️ Carga $${amount} OK, pero BONUS $${bonus} NO se aplicó (${data.bonusError || 'la plataforma intermitente'}). Reintentá el bonus desde el botón "Bonus".`,
+                `⚠️ Carga $${amount} OK, pero BONUS $${_appliedBonus} NO se aplicó (${data.bonusError || 'la plataforma intermitente'}). Reintentá el bonus desde el botón "Bonus".`,
                 'error'
             );
         } else {
-            showToast(`Depósito de ${formatMoney(amount + bonus)} realizado`, 'success');
+            showToast(`Depósito de ${formatMoney(amount + (data.bonusApplied === false ? 0 : _appliedBonus))} realizado` + (data.autoBonus && _appliedBonus !== bonus ? ` (con ${formatMoney(_appliedBonus)} de bono que aplicó el sistema)` : ''), 'success');
         }
         hideModal('depositModal');
         
@@ -5108,10 +5110,11 @@ function renderDepositPendingBonus() {
     }
     // #263 BONO GENERAL DE CARGA vigente: va EL MAYOR (no se suma). Si gana, los otros pendientes NO se gastan.
     const gb = u.generalDepositBonus;
-    let _gbWins = false;
+    let _gbWins = false, _gbAmt = 0;
     if (gb && Number(gb.pct) > 0) {
         const cap = gb.capArs > 0 ? gb.capArs : amount;
         const g = Math.floor(Math.min(amount, cap) * gb.pct / 100 + Math.max(0, amount - cap) * gb.excessPct / 100);
+        _gbAmt = g;
         const gTxt = '🎉 <b>Bono general de carga ' + gb.pct + '%</b>' + (gb.capArs > 0 ? ' (hasta ' + money(gb.capArs) + ', el resto al ' + gb.excessPct + '%)' : '') +
             (gb.untilDate ? ' — vale hasta el ' + String(gb.untilDate).split('-').reverse().join('/') : '') + (amount > 0 ? ' → <b>' + money(g) + '</b>' : '') +
             (gb.maxBalanceArs > 0 ? ' <span style="color:#ffb347;">(no va si el cliente ya tiene ' + money(gb.maxBalanceArs) + ' o más de saldo)</span>' : '');
@@ -5127,11 +5130,27 @@ function renderDepositPendingBonus() {
     }
     if (!parts.length) { group.style.display = 'none'; _depositSuggestedBonus = null; return; }
     group.style.display = '';
-    hint.innerHTML = parts.join('<br>') + (amount > 0 ? '<div style="margin-top:6px;color:#7fffb0;font-weight:800;">Bono: ' + money(suggested) + ' — lo aplica el SISTEMA solo al cargar' + (_gbWins ? ' (si ponés a mano un bono MAYOR, va el tuyo)' : ' (aunque pongas otro bono o ninguno) y queda marcado como usado') + '.</div>' : '<div style="margin-top:4px;color:#aaa;">Escribí el monto y te muestro el bono que va a aplicar el sistema.</div>');
-    if (amount > 0 && _depositSuggestedBonus !== suggested) {
+    // #263b (auditoría): el bono GENERAL es solo INFORMATIVO acá — NUNCA se escribe en el campo Bonificación (#depositBonus).
+    // Lo que va en ese campo el server lo toma como bono del CAJERO, y eso se saltea el saldo máximo del general (el cliente lo
+    // recibía igual), los límites de bono de 1girox (fixed_max/fixed_min: la plataforma rechaza la carga ENTERA) y un general que
+    // se apagó mientras el modal estaba abierto. El server calcula y aplica el general solo (y en GANAMOS lo deja en la tarea).
+    const _manualPf = window._platformMode === 'manual';
+    let footer;
+    if (!(amount > 0)) footer = '<div style="margin-top:4px;color:#aaa;">Escribí el monto y te muestro el bono que va a aplicar el sistema.</div>';
+    else if (_gbWins) footer = '<div style="margin-top:6px;color:#7fffb0;font-weight:800;">Bono general ' + gb.pct + '% ≈ ' + money(_gbAmt) + ' — lo aplica el SISTEMA solo al cargar: NO lo pongas en Bonificación' +
+        (_manualPf ? ' (en GANAMOS cargale el monto + este bono; acá el sistema lo deja registrado)' : '') + '. Si ponés a mano un bono MAYOR, va el tuyo.' +
+        '<div style="font-weight:400;color:#aaa;margin-top:2px;">Es un cálculo aproximado' + (gb.maxBalanceArs > 0 ? ' (si el cliente tiene ' + money(gb.maxBalanceArs) + ' o más de saldo, no va)' : '') + ': el bono que realmente aplicó el sistema te queda en la nota del chat.</div></div>';
+    else footer = '<div style="margin-top:6px;color:#7fffb0;font-weight:800;">Bono: ' + money(suggested) + ' — lo aplica el SISTEMA solo al cargar (aunque pongas otro bono o ninguno) y queda marcado como usado.</div>';
+    hint.innerHTML = parts.join('<br>') + footer;
+    const bonusInput = document.getElementById('depositBonus');
+    if (amount > 0 && _gbWins) {
+        // Si en el campo quedó lo que puso ANTES esta sugerencia (otro bono que ahora pierde contra el general), se limpia; lo que
+        // haya tipeado el cajero se respeta.
+        if (_depositSuggestedBonus != null && bonusInput && (parseFloat(bonusInput.value) || 0) === _depositSuggestedBonus) bonusInput.value = '';
+        _depositSuggestedBonus = null;
+    } else if (amount > 0 && _depositSuggestedBonus !== suggested) {
         _depositSuggestedBonus = suggested;
         document.querySelectorAll('.bonus-options button').forEach(b => b.classList.remove('active'));
-        const bonusInput = document.getElementById('depositBonus');
         if (bonusInput) bonusInput.value = suggested;
     }
 }

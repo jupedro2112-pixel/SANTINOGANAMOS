@@ -210,6 +210,89 @@ const on = (extra) => Object.assign({ enabled: true, pct: 20, capArs: 0, excessP
   t('el POST limita el tope', /capArs > 100000000\) return res\.status\(400\)/.test(src));
   const dups = (src.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []).map((s) => s.split(' ').pop());
   t('ninguna función declarada dos veces en server.js', new Set(dups).size === dups.length);
+
+  // ---------- 4) #263b correcciones de la auditoría ----------
+  // (a) carga repetida SIN bono en juego no es "dudosa"
+  t('banco: duplicate sin bono (ahora ni antes) no deja aviso falso', hg.includes('} else if (_hgBonus > 0 || (_known || 0) > 0) {'));
+  // (b) error local con la plata ya acreditada: auto_charged + aviso, nunca needs_review
+  const _chI = hg.indexOf('if (charged) {');
+  const chBlk = hg.slice(_chI, hg.indexOf('} else {', _chI));
+  t('banco: carga acreditada con error local queda auto_charged (no needs_review) + "NO la cargues de nuevo"',
+    _chI > 0 && /matchStatus: 'auto_charged'/.test(chBlk) && /falló el registro local/.test(chBlk) && /NO la cargues de nuevo/.test(chBlk) && !/matchStatus: 'needs_review'/.test(chBlk) && /matchStatus: \{ \$in: \['claiming', 'pending'\] \}/.test(chBlk));
+  // (c) ROI: el bono mayor del cajero no gasta el LOTE
+  t('carga manual: si el bono del cajero le gana al general, el ROI no marca usado el lote',
+    src.includes("if (_pend.generalOnly && !_autoBonus) _roiQ.sourceRuleCode = { $ne: 'lote' };"));
+  // (d) POST: apagar nunca falla; prender valida el rollover con la config FRESCA
+  function cutRoute(sig) {
+    const i = src.indexOf(sig); if (i < 0) throw new Error('no encontré ' + sig);
+    const a = src.indexOf('async (req, res) => {', i), j = src.indexOf('{', a);
+    let d = 0; for (let q = j; q < src.length; q++) { if (src[q] === '{') d++; else if (src[q] === '}') { d--; if (!d) return src.slice(a, q + 1); } }
+    throw new Error('sin cierre: ' + sig);
+  }
+  async function post(body, o) {
+    const saved = [], cfgCalls = [];
+    const ctx = { console, Date, Math, Number, String, Array, Object, Promise, setTimeout, JSON,
+      logger: { info() {}, warn() {}, error() {} }, PLATFORM_NO_ROLLOVER: false, PLATFORM_FEATURES: { balance: true, rollover: true }, PLATFORM_MANUAL: false,
+      INSTALL_BONUS_RULE_DEFAULT: { pct: 100, capArs: 5000, excessPct: 20 },
+      getConfig: async (k, d) => (k === 'generalDepositBonus' ? (saved.length ? saved[saved.length - 1] : o.cur) : d),
+      Config: { set: async (k, v) => { saved.push(v); } },
+      girox: { getPlatformConfig: async (a) => { cfgCalls.push(a || null); if (o.cfgDown) throw new Error('caída'); return { success: true, config: { bonus: { multipliers: [0, 2, 5] } } }; } } };
+    vm.createContext(ctx);
+    vm.runInContext([constLine('GENERAL_DEPOSIT_BONUS_DEFAULT'), cut('_generalBonusUntilMs'), cut('getGeneralDepositBonusConfig'), cut('installBonusRuleText'), cut('computeInstallBonus'),
+      cut('_generalBonusPublic'), 'this.__h = ' + cutRoute("app.post('/api/admin/general-deposit-bonus'") + ';'].join('\n'), ctx);
+    const res = { code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+    await ctx.__h({ body, user: { role: 'admin', username: 'owner' } }, res);
+    return { res, saved, cfgCalls };
+  }
+  const cur = on({ pct: 30, capArs: 50000, excessPct: 5, rolloverX: 5, maxBalanceArs: 2000 });
+  let p = await post({ enabled: false, pct: 'x', excessPct: 999, rolloverX: 7, untilDate: 'roto' }, { cur, cfgDown: true });
+  t('apagar con datos inválidos y la plataforma caída NO falla', p.res.code === 200 && p.res.body && p.res.body.success === true && p.res.body.enabled === false);
+  t('apagar conserva la config vigente y no consulta la plataforma', p.saved.length === 1 && p.saved[0].enabled === false && p.saved[0].pct === 30 && p.saved[0].capArs === 50000 &&
+    p.saved[0].excessPct === 5 && p.saved[0].rolloverX === 5 && p.saved[0].maxBalanceArs === 2000 && p.saved[0].untilDate === cur.untilDate && p.cfgCalls.length === 0);
+  p = await post({ pct: 20 }, { cur });
+  t('sin enabled:true también es apagar', p.res.code === 200 && p.saved[0].enabled === false && p.saved[0].pct === 30);
+  p = await post({ enabled: true, pct: 20, capArs: 0, excessPct: 0, untilDate: day(5), rolloverX: 5 }, { cur: null });
+  t('prender con rollover propio: valida con la config FRESCA (force)', p.res.code === 200 && p.saved[0].enabled === true && p.saved[0].rolloverX === 5 && p.cfgCalls.length === 1 && p.cfgCalls[0] && p.cfgCalls[0].force === true);
+  p = await post({ enabled: true, pct: 20, untilDate: day(5), rolloverX: 7 }, { cur: null });
+  t('prender con un rollover no permitido sigue dando 400', p.res.code === 400 && p.saved.length === 0);
+  p = await post({ enabled: true, pct: 20, untilDate: day(5), rolloverX: 5 }, { cur: null, cfgDown: true });
+  t('prender con la plataforma caída sigue dando 400 (no se adivina)', p.res.code === 400 && p.saved.length === 0);
+
+  // (e) panel: el bono general NUNCA se escribe en el campo Bonificación (el server lo tomaría como bono del cajero)
+  const adm = fs.readFileSync(path.join(__dirname, '..', 'public', 'adminprivado2026', 'admin.js'), 'utf8');
+  function cutAdm(name) {
+    const i = adm.indexOf('\nfunction ' + name + '('); if (i < 0) throw new Error('no encontré ' + name + ' en admin.js');
+    const j = adm.indexOf('{', adm.indexOf(')', i)); let d = 0;
+    for (let q = j; q < adm.length; q++) { if (adm[q] === '{') d++; else if (adm[q] === '}') { d--; if (!d) return adm.slice(i + 1, q + 1); } }
+    throw new Error('sin cierre: ' + name);
+  }
+  function panel(u, mode) {
+    const els = { depositPendingBonusGroup: { style: {} }, depositPendingBonusHint: { innerHTML: '' }, depositAmount: { value: '' }, depositBonus: { value: '' } };
+    const ctx = { Math, Number, String, parseFloat, escapeHtml: (s) => String(s), selectedUserId: 'u1',
+      window: { _chatUserInfo: Object.assign({ id: 'u1', username: 'juan' }, u), _chatPromoBonus: null, _platformMode: mode || 'girox' },
+      document: { getElementById: (id) => els[id] || null, querySelectorAll: () => [] } };
+    vm.createContext(ctx);
+    vm.runInContext('let _depositSuggestedBonus = null;\n' + cutAdm('renderDepositPendingBonus') + '\nthis.__r = renderDepositPendingBonus;', ctx);
+    return { els, render: (amount) => { els.depositAmount.value = String(amount); ctx.__r(); } };
+  }
+  const gbU = { generalDepositBonus: { pct: 20, capArs: 0, excessPct: 0, untilDate: day(5), maxBalanceArs: 0 } };
+  let pn = panel(gbU);
+  pn.render(10000);
+  t('panel: el general solo NO va al campo Bonificación', pn.els.depositBonus.value === '' && /NO lo pongas en Bonificación/.test(pn.els.depositPendingBonusHint.innerHTML) && /≈/.test(pn.els.depositPendingBonusHint.innerHTML));
+  pn = panel(gbU, 'manual'); pn.render(10000);
+  t('panel GANAMOS: avisa que en GANAMOS se carga monto + bono', pn.els.depositBonus.value === '' && /en GANAMOS cargale el monto \+ este bono/.test(pn.els.depositPendingBonusHint.innerHTML));
+  pn = panel({ dailyRoulettePendingPct: 10 }); pn.render(10000);
+  t('panel: otro bono pendiente (sin general) se sigue precargando como antes', pn.els.depositBonus.value === 1000);
+  pn = panel({ firstChargeBonusStatus: 'pending', installBonusRule: { pct: 100, capArs: 5000, excessPct: 20 }, generalDepositBonus: { pct: 50, capArs: 0, excessPct: 0, maxBalanceArs: 0 } });
+  pn.render(4000);
+  t('panel: si gana el bono por instalar, se precarga ese', pn.els.depositBonus.value === 4000);
+  pn.render(100000);
+  t('panel: cuando pasa a ganar el general, se limpia lo que había precargado la sugerencia', pn.els.depositBonus.value === '');
+  pn.els.depositBonus.value = '7777'; pn.render(120000);
+  t('panel: lo que tipeó el cajero se respeta', pn.els.depositBonus.value === '7777');
+  t('panel: el toast usa el bono que aplicó el server', /const _appliedBonus = \(data\.autoBonus && Number\(data\.autoBonus\.total\) > 0\)/.test(adm));
+  const admDups = (adm.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []).map((s) => s.split(' ').pop());
+  t('ninguna función declarada dos veces en admin.js', new Set(admDups).size === admDups.length);
   console.log(`\n${bad ? '❌' : '✅'} bono general: ${ok} OK, ${bad} con error`);
   process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error('💥', e); process.exit(1); });

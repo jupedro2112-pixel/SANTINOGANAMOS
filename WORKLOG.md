@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-04** (última entrada: #263)
+> **Última actualización: 2026-12-04** (última entrada: #263b)
 
 ---
 
@@ -120,7 +120,48 @@ corridos en vm con dobles por plataforma) y todos los demás `scripts/test-*.js`
 mismo saldo; no hay "reintentar sin bono" si igual llega un `bonus_out_of_range`; en GANAMOS, si el agente rechaza la tarea de una
 carga automática, los bonos ya quedaron liquidados (igual que con los otros bonos pendientes, comportamiento previo). La sugerencia del
 modal no conoce el bono de historia (previo) ni el saldo/límites de la plataforma: lo que manda es lo que calcula el server.
-**Falta:** la auditoría independiente antes de pushear (regla del owner).
+**Falta:** la auditoría independiente antes de pushear (regla del owner). → Hecha: ver #263b.
+
+### 263b. 🔧 Correcciones de la auditoría del #263 (bono general de carga) + réplica #270c de BUFFALOGIROX — admin-sw v80
+
+Una auditoría independiente del #263 encontró 1 problema MEDIO y 3 BAJOS; además se trajo el #270c del gemelo (hallazgos de las
+auditorías de sus réplicas).
+- **MEDIO — el modal Depositar mandaba el general como si fuera el bono del CAJERO.** `renderDepositPendingBonus` escribía el general en
+  el campo Bonificación (`#depositBonus`) y `handleDeposit` lo mandaba como `bonus`; el server lo trataba como bono puesto a mano, y eso
+  se salteaba: el **saldo máximo** (el cliente lo recibía igual, el aviso "va SIN el X%" mentía y se gastaban la PromoBonus y el
+  fueguito), los **límites de 1girox** (`fixed_max` sin recorte / `fixed_min`: 1girox rechaza la CARGA ENTERA) y un general que se
+  **apagó** con el modal abierto. Ahora el general es solo una línea informativa ("Bono general X% ≈ $Y — lo aplica el SISTEMA solo:
+  NO lo pongas en Bonificación"); si el campo tenía lo que había precargado la sugerencia, se limpia (lo tipeado por el cajero se
+  respeta). Los otros bonos pendientes siguen precargándose como antes. El aviso del depósito muestra el bono que aplicó el server
+  (`data.autoBonus.total`). **En GANAMOS (manual) alcanza:** el server pone el bono en la `PlatformTask` (la vista de tareas muestra
+  "+ bono $X") y deja la nota "🤖 BONO AUTOMÁTICO … salió con $X de bono" en el chat; el modal le dice al agente "en GANAMOS cargale el
+  monto + este bono" (mismo cálculo que `computeInstallBonus`; en manual no hay saldo máximo ni límites que lo cambien).
+- **BAJO — carga del banco repetida SIN bono marcada "dudosa".** 1girox no manda `wagering` si no hubo bono ⇒ `_known` null ⇒ aviso
+  falso. Ahora es dudosa solo si `_hgBonus > 0 || (_known || 0) > 0`.
+- **BAJO — mijoker: reintento del `-bonus` con OTRO monto.** `_moneyOp` reenviaba el monto nuevo sin tocar `PlatformOp.amount`: la
+  conciliación por historial (que busca por monto) miraba el viejo ⇒ un timeout del reintento quedaba "no figura" ⇒ otro reintento ⇒
+  acreditación DOBLE; y `_depositDupBonus` informaba un bono que no fue. **Elegido: RECHAZAR el reintento con otro monto** (`code:
+  'amount_mismatch'`, sin llamar a la API; si estaba `unknown` y no figura en el historial queda `failed`), no pisar el monto: con
+  `idempotency-key = reference` (#232) el proveedor puede devolver lo que guardó del primer intento y el monto real quedaría distinto del
+  anotado. Una reference = un monto. En la carga sale como `bonusFailed` ⇒ el aviso de siempre para aplicarlo a mano.
+- **BAJO — ROI de la carga manual.** Si el bono MAYOR del cajero le gana al general, el `PromoBonus.findOneAndUpdate` del ROI ya no
+  marca usado un lote (`sourceRuleCode: { $ne: 'lote' }`): los pendientes no se consumen en ese caso y el lote tampoco.
+- **#270c (a) apagar nunca falla:** `POST /api/admin/general-deposit-bonus` con `enabled !== true` guarda `enabled:false` conservando la
+  config vigente, sin validar ni consultar la plataforma (antes, con 1girox caído o un valor viejo inválido, daba 400 y el bono SEGUÍA).
+- **#270c (b)** el rollover propio se valida al guardar con la config FRESCA (`getPlatformConfig({ force: true })`; manual/mijoker
+  ignoran el argumento).
+- **#270c (c) el lote solo compite si se puede reservar:** acá NO aplica. El % del lote es una parte de `_pendingBonusFor` y el server
+  lo aplica SIEMPRE (pisa el bono del cajero); no hay `claimAutoPromoPercent` que pueda no reservarlo. Sin cambio.
+- **#270c (d) error local con la plata ya acreditada:** el catch de `hgcashAutoCarga` con `charged` dejaba el movimiento en `claiming`
+  para siempre (y un `claiming` viejo se puede volver a asignar desde la bandeja = carga DOBLE). Ahora queda `auto_charged` con
+  `chargeError` "ACREDITADA … falló el registro local" (NO `needs_review`, que se puede reasignar) y nota interna "NO la cargues de
+  nuevo" (en GANAMOS: "hacé solo la tarea que ya está en Pendientes GANAMOS"). Sin `transactionId`, el cierre diario la marca.
+
+**Validado:** `node --check` (server.js, admin.js, mijokerService.js, admin-sw.js, tests), `check-tdz`, sin funciones duplicadas
+(server.js y admin.js), `scripts/test-general-bonus.js` (79 OK: + POST real en vm — apagar con datos inválidos y la plataforma caída,
+`force:true` —, `renderDepositPendingBonus` real en vm — el general nunca va al campo, GANAMOS, limpieza de lo precargado, respeto de lo
+tipeado —, y candados del banco/ROI), `scripts/test-mijoker-adapter.js` (caso 10b: reintento con otro monto rechazado, mismo monto sí)
+y todos los demás `scripts/test-*.js`. **NO probado:** en un navegador ni contra plataformas reales. **Falta:** push (no se pusheó).
 
 ## Sesión 2026-11-25
 

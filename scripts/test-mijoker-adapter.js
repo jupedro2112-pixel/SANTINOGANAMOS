@@ -240,6 +240,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const g = await mj.creditGift('pepe', 50, { reference: 'vip-wrf-sem-pepe', rolloverX: 3, flow: 'weekly_refund' });
   ok(g.success && g.pending === false && g.creditedAs === 'deposit' && g.rolloverApplied === 0 && g.claimRequired === false && op('vip-wrf-sem-pepe').flow === 'weekly_refund', 'creditGift → INCOME directo, sin pending ni rollover');
 
+  console.log('10b) #263b una reference = un monto: el reintento con OTRO monto no se manda');
+  const _base = { kind: 'gift', operation: 'INCOME', username: 'pepe', usernameLower: 'pepe', attempts: 1, startedAt: new Date(Date.now() - 600000), createdAt: new Date(Date.now() - 600000) };
+  store.push(Object.assign({ _id: 'opB1', reference: 'vip-dep-4-bonus', amount: 300, status: 'failed' }, _base));
+  const nB = transfers(), balB = _u('pepe').balance;
+  const dbm = await mj.depositToUser('pepe', 1000, 'Carga', 'vip-dep-4', { bonusAmount: 500 });
+  ok(dbm.success && dbm.bonusFailed === true && /otro monto/.test(dbm.bonusError || '') && transfers() === nB + 1 && _u('pepe').balance === balB + 1000,
+    'bono recalculado (300 → 500) con -bonus fallado: la carga entra, el bono NO se manda (bonusFailed)');
+  ok(op('vip-dep-4-bonus').amount === 300 && op('vip-dep-4-bonus').status === 'failed' && op('vip-dep-4-bonus').attempts === 1, 'el libro mayor queda con el monto original, sin reintento');
+  const dbs = await mj.depositToUser('pepe', 1000, 'Carga', 'vip-dep-4', { bonusAmount: 300 });
+  ok(dbs.success && dbs.duplicate === true && !dbs.bonusFailed && op('vip-dep-4-bonus').status === 'done' && op('vip-dep-4-bonus').attempts === 2, 'con el MISMO monto el reintento sí se manda');
+  store.push(Object.assign({ _id: 'opB2', reference: 'vip-gift-mm', amount: 40, status: 'unknown' }, _base));
+  const nB2 = transfers();
+  const gm = await mj.creditGift('pepe', 60, { reference: 'vip-gift-mm' });
+  ok(!gm.success && gm.code === 'amount_mismatch' && transfers() === nB2 && op('vip-gift-mm').status === 'failed', 'unknown que no figura + otro monto → failed (no se acreditó) y amount_mismatch, sin llamada');
+
   console.log('11) lecturas / clave / sesión / ping');
   const bal = await mj.getUserBalance('pepe', { fresh: true });
   ok(bal.success && bal.balance === _u('pepe').balance && bal.available === bal.balance && bal.locked === 0, 'getUserBalance → balance = available, locked 0');

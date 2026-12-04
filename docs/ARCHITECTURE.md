@@ -449,7 +449,11 @@ libro mayor local (índice único por `reference`; `kind`, `operation`, `usernam
    Historial caído ⇒ `code:'unknown_outcome'` y NO se manda. No figura ⇒ sigue en 3.
 3. `failed` / `unknown` no encontrada ⇒ re-claim atómico (`findOneAndUpdate` status∈
    {failed,unknown} → pending, `attempts+1`) y se manda `POST /account-transfers`
-   con `retryable:false` (NUNCA se reintenta sola).
+   con `retryable:false` (NUNCA se reintenta sola). **#263b: una reference = un monto.** Si
+   el reintento llega con OTRO monto que el anotado (p. ej. el `-bonus` de una carga cuyo
+   bono se recalculó) NO se manda: `code:'amount_mismatch'` (un `unknown` que no figura
+   queda `failed`). Pisar el monto no sirve: la conciliación busca por monto y con
+   `idempotency-key` el proveedor puede devolver lo del primer intento.
 4. 2xx ⇒ `done` (`balanceAfter = newBalance`). 4xx o rate limit local (`sent:false`) ⇒
    `failed` (la API no movió plata; reintentable con la misma reference). Timeout / red /
    5xx ⇒ `unknown` + reconciliación inmediata.
@@ -2146,7 +2150,15 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
   (`generalRangeNote`). Las notas las emite cada llamador con la carga ya registrada.
 - **Carga repetida (`duplicate`) en el banco:** `_depositDupBonus(result)` lee el bono de aquel intento (1girox: `data.wagering.bonus`;
   manual: `bonus.amount` de la PlatformTask original; mijoker: la PlatformOp `<ref>-bonus`). Mismo bono ⇒ camino normal (liquida);
-  distinto o desconocido ⇒ `_hgDupUnsure`: registra el informado (o $0), no liquida nada y avisa. `charged = true` se marca apenas la
-  plataforma confirma (antes de los updates de Mongo).
+  distinto o desconocido ⇒ `_hgDupUnsure`: registra el informado (o $0), no liquida nada y avisa — solo si hay bono en juego
+  (`_hgBonus > 0 || _known > 0`, #263b). `charged = true` se marca apenas la plataforma confirma (antes de los updates de Mongo); si
+  después falla algo local, el catch deja el movimiento `auto_charged` + `chargeError` "ACREDITADA … falló el registro local" (nunca
+  `needs_review` ni `claiming`, que se pueden reasignar) y nota "NO la cargues de nuevo" (#263b, réplica #270c).
+- **Panel (#263b):** el modal Depositar muestra el general SOLO como línea informativa ("≈ $Y, lo aplica el sistema solo"); NUNCA lo
+  escribe en el campo Bonificación: lo que va ahí el server lo toma como bono del cajero y se saltearía el saldo máximo, los límites de
+  1girox y un general apagado. En GANAMOS el bono aplicado queda en la `PlatformTask` y en la nota "🤖 BONO AUTOMÁTICO" del chat.
+- **POST (#263b, réplica #270c):** apagar (`enabled !== true`) nunca falla: guarda `enabled:false` con la config vigente, sin validar ni
+  consultar la plataforma. Al prender, el rollover se valida con `getPlatformConfig({ force: true })`. Con un bono del cajero MAYOR que
+  el general, el ROI de la carga manual no marca usado el lote (`sourceRuleCode: { $ne: 'lote' }`).
 - ⚠️ Decisiones del owner (en el gemelo, 2026-12-04): un general con rollover sobre un bono activo PISA el anterior (1girox) y el general
   se aplica a toda carga manual, también las "sin transferencia". Test: `node scripts/test-general-bonus.js`.

@@ -35,7 +35,8 @@
 > idempotencia**: cada operación de plata se registra ANTES en `src/models/PlatformOp.js`
 > (reference única, `pending|done|failed|unknown`) y un timeout/5xx se RECONCILIA contra
 > `balance-history` antes de cualquier reintento; si no se puede confirmar, el flujo recibe
-> `code:'unknown_outcome'` y queda en el panel → "🔁 Operaciones plataforma" (Conciliar).
+> `code:'unknown_outcome'` y queda en el panel → "🔁 Operaciones plataforma" (Conciliar). **Una reference = un
+> monto** (#263b): un reintento con OTRO monto se rechaza (`amount_mismatch`) sin llamar a la API.
 > `validateCredentials` es SIEMPRE `valid:false` (la API no valida la clave del jugador: no
 > abrir esa puerta) y el registro público pasa `selfSignup:true` (username existente rebota).
 > Capacidades por modo en `girox.FEATURES` (`platformService.js`): mijoker = saldo visible,
@@ -230,7 +231,9 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   (`out.generalOnly`, `out.mult`); `_settlePendingBonuses` corta ahí si recibe `ctx.parts` (todo llamador nuevo TIENE que pasarlas).
   Una fuente nueva de % en la carga se suma ANTES de ese bloque. Un efecto nuevo de "la carga salió con bono" en la carga manual
   (marcar una promo usada) se saltea con `_autoBonus && _pend.generalOnly`. Rollover propio solo en girox; saldo máximo solo con
-  `PLATFORM_FEATURES.balance`. Test: `node scripts/test-general-bonus.js`. Detalle en ARCHITECTURE "Bono general de carga".
+  `PLATFORM_FEATURES.balance`. **El panel NUNCA escribe el general en el campo Bonificación** (#263b): lo que va ahí el server lo toma
+  como bono del cajero y se saltea saldo máximo / límites de 1girox. Apagarlo nunca valida nada (#263b). Test:
+  `node scripts/test-general-bonus.js`. Detalle en ARCHITECTURE "Bono general de carga".
 - **Lotes con % (#198, réplica #172/#173 del gemelo, 2026-09-29):** el % de un lote lo
   aplica el SISTEMA en la carga (manual y hgcash) vía `_pendingBonusFor` con el
   MISMO tope del bono app (`_loteBonusAmount`: % hasta `capArs`, excedente al
