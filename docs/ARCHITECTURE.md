@@ -2162,3 +2162,35 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
   el general, el ROI de la carga manual no marca usado el lote (`sourceRuleCode: { $ne: 'lote' }`).
 - ⚠️ Decisiones del owner (en el gemelo, 2026-12-04): un general con rollover sobre un bono activo PISA el anterior (1girox) y el general
   se aplica a toda carga manual, también las "sin transferencia". Test: `node scripts/test-general-bonus.js`.
+
+## Sorteos (#264, réplica #271…#271d de BUFFALOGIROX) — APAGADO de fábrica
+
+- **Piezas:** reglas puras en `src/services/sorteos.js` (períodos, puntos, tickets, huella/semilla, Bases, `prizeRef`); modelos
+  `SorteoEntry` (inscripción), `SorteoScore` (puntaje por período), `SorteoTicket` + `SorteoCounter` (numeración), `SorteoImage` (fotos de
+  premios); en server.js el bloque `// ===== #271 SORTEOS` … `// ===== fin #271 SORTEOS =====` (antes del SPA fallback); PWA
+  `public/js/sorteos.js` + `css/sorteos.css`; panel 🏆 Sorteos (bloque al final de admin.js).
+- **Interruptores:** flag `sorteos` (`_sorteoGate` ⇒ `FEATURE_OFF`) y `Config['sorteos'].enabled`. Los dos apagados de fábrica.
+- **Config / actas:** `Config['sorteos']` (normalizada con `sorteosRules.normalize(saved, _sorteoEnv())`), `Config['sorteodraws']`
+  (actas: se escriben campo por campo con updates condicionales, nunca el documento entero), candados `srtlock_*`, `sorteodiag`.
+- **Motor:** `_sorteoTick` cada hora (y `POST /api/admin/sorteos/recalc`): por cada anotado junta las cargas reales (`SORTEO_REAL_DEP`:
+  excluye tareas rechazadas en manual) y, sólo si hay stats, lo apostado; guarda `SorteoScore` y emite los `SorteoTicket` que falten
+  (idempotente por índice único). Publica huellas y revela semillas en sus ventanas.
+- **Modo de plataforma (`_sorteoEnv()` = `{ noWager: PLATFORM_NO_STATS, noRollover: PLATFORM_NO_ROLLOVER, manualPay: PLATFORM_MANUAL, brand }`):**
+  - `noWager` (manual, mijoker): puntos y tickets SÓLO por cargas; `_sorteoStats` no llama a la plataforma; textos sin "apostado".
+  - `noRollover` (manual, mijoker): `payout.rolloverX` = 0 siempre; el panel esconde el campo; textos sin "rollover".
+  - `manualPay` (manual): pagar = `girox.creditGift` ⇒ PlatformTask (`flow: 'sorteo'`, `meta.sorteoDk/sorteoUserId`); el listener de
+    tareas llama a `_sorteoOnTaskSettled` y deja `task.<userId>` en el acta.
+  - El `env` viaja a la PWA (`GET /api/sorteos` → `env`, `rules.noWager`) y al panel (`GET /api/admin/sorteos` → `env`, `platformMode`).
+- **Pago de premios en plata** (`POST /api/admin/sorteos/:key/pay`, sólo `role === 'admin'`): reference fija `vip-srt-…`; pasos
+  `credited` → Transaction `srt-<ref>` (type `bonus`, `metadata.source: 'sorteo_prize'`) → `paid` (update condicional) → aviso
+  `/sys_sorteo_paid`. Resultados que FRENAN sin "reintentá": `unknown_outcome` (409 `UNKNOWN_OUTCOME`, `payErr.unknown`),
+  `amount_mismatch` (409), tarea rechazada (409 `TASK_REJECTED`). Falla común ⇒ 502 "reintentá: usa la misma referencia".
+- **Rutas:** cliente `GET /api/sorteos`, `POST /api/sorteos/:key/join`, `GET /api/sorteos/:key/frozen`, `GET /api/sorteos/img/:id`;
+  admin `GET|PUT /api/admin/sorteos`, `…/recalc`, `…/stats`, `…/explain`, `…/prize-image`, `…/:key/tickets`, `…/:key/draw/:step`,
+  `…/:key/draw-extra`, `…/:key/pay`, `…/:key/reactivate`.
+- **Comandos:** `/sys_sorteo_explain`, `/sys_sorteo_paid`, `/sys_sorteo_winner`, `/sys_sorteo_nudge` (defaults distintos por modo: en manual el pago dice
+  que lo carga un agente). **Lotes:** `NotifBatch.link` (`/?open=sorteos`) abre el sorteo desde la push.
+- **Trampas:** no escribir `Config['sorteodraws']` entero; no pagar un premio por otro camino que la ruta (la reference es la garantía);
+  un texto nuevo de sorteos tiene que salir de `sorteosRules` con el `env` (en manual/mijoker no se nombra lo apostado ni el rollover);
+  en manual `paid` significa "tarea creada", no "plata cargada" (ver `task.<userId>`).
+- **Tests:** `scripts/test-sorteos-{rules,server,modes,front}.js`.

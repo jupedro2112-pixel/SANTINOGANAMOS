@@ -1,6 +1,6 @@
 // #235 (owner 2026-10-26; réplica del #208 de CARGASGIROX): INTERRUPTORES de las funciones replicadas de PICA ROJA (PICAROJA30).
 // Todas arrancan APAGADAS y se prenden/apagan desde el panel → COMANDOS → "🧩 Funciones" (solo admin
-// general). Viven en Config['features'] = { datosIa, fraudRadar, notifCenter, autopilot, stories, legacyNotifs }.
+// general). Viven en Config['features'] = { datosIa, fraudRadar, notifCenter, autopilot, stories, legacyNotifs, landingSignup, sorteos }.
 // Cache de 30 s por proceso (en AWS EB cada instancia refresca sola; apagar algo tarda como mucho 30 s).
 //
 // `legacyNotifs` es el sistema de notificaciones automáticas ANTERIOR de esta página (estrategia programada
@@ -19,7 +19,8 @@ const DEFAULTS = Object.freeze({
   autopilot: false,    // cronograma → piloto automático de notificaciones (1 campaña/día a las 19 h)
   stories: false,      // historias (manuales + automáticas) en la app
   legacyNotifs: false, // sistema de notificaciones automáticas anterior (ScheduledNotif + reglas + encuesta)
-  landingSignup: false // #242 alta por landing en modo manual: la cuenta nace local y un agente la crea en GANAMOS
+  landingSignup: false, // #242 alta por landing en modo manual: la cuenta nace local y un agente la crea en GANAMOS
+  sorteos: false       // #264 (réplica #271 de BUFFALOGIROX): sorteos con ranking, tickets y premios (app + panel + motor + aviso semanal)
 });
 
 const LABELS = Object.freeze({
@@ -29,7 +30,8 @@ const LABELS = Object.freeze({
   autopilot: 'Notificaciones programadas automáticas (una campaña por día a las 19 h en 3 tandas, sólo a quien tiene la app)',
   stories: 'Historias (manuales con bono +X% y automáticas: 5 por día, partidos, slot de la semana)',
   legacyNotifs: 'Sistema de notificaciones automáticas ANTERIOR (estrategia programada + reglas + encuesta + recordatorios sin regalos)',
-  landingSignup: 'Alta por LANDING sin API (la landing crea la cuenta en la web y queda una tarea "crear usuario en GANAMOS" para el agente; el cliente ve usuario y clave y entra a la app)'
+  landingSignup: 'Alta por LANDING sin API (la landing crea la cuenta en la web y queda una tarea "crear usuario en GANAMOS" para el agente; el cliente ve usuario y clave y entra a la app)',
+  sorteos: 'Sorteos (mensual + Gran Sorteo: ranking por puntos, tickets numerados, sorteo verificable, SORTEO EXTRA en plata, aviso semanal y explicación en Soporte)'
 });
 
 let _cache = { at: 0, v: null };

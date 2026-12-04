@@ -234,6 +234,13 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   `PLATFORM_FEATURES.balance`. **El panel NUNCA escribe el general en el campo Bonificación** (#263b): lo que va ahí el server lo toma
   como bono del cajero y se saltea saldo máximo / límites de 1girox. Apagarlo nunca valida nada (#263b). Test:
   `node scripts/test-general-bonus.js`. Detalle en ARCHITECTURE "Bono general de carga".
+- **Sorteos (#264, réplica #271 de BUFFALOGIROX; APAGADO: flag `sorteos` + `Config['sorteos'].enabled`):** el modo de plataforma manda
+  vía `_sorteoEnv()`: en manual/mijoker puntos y tickets salen SÓLO de las cargas y ningún texto nombra lo apostado ni el rollover
+  (los textos salen de `sorteosRules` con el `env`, no hardcodear). Un premio en plata se paga SOLO por `POST /api/admin/sorteos/:key/pay`
+  (reference fija `vip-srt-…`, pasos `credited` → Transaction `srt-<ref>` → `paid`); en manual `paid` = tarea creada para el agente
+  (`task.<userId>` dice si la cargó o la rechazó); `unknown_outcome` / `amount_mismatch` FRENAN sin "reintentá". No escribir
+  `Config['sorteodraws']` entero. No borrar los marcadores `// ===== #271 SORTEOS` del bloque. Tests:
+  `node scripts/test-sorteos-{rules,server,modes,front}.js`. Detalle en ARCHITECTURE "Sorteos".
 - **Lotes con % (#198, réplica #172/#173 del gemelo, 2026-09-29):** el % de un lote lo
   aplica el SISTEMA en la carga (manual y hgcash) vía `_pendingBonusFor` con el
   MISMO tope del bono app (`_loteBonusAmount`: % hasta `capArs`, excedente al

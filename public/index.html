@@ -213,6 +213,7 @@
     <link rel="stylesheet" href="/css/chat.css">
     <link rel="stylesheet" href="/css/modals.css">
     <link rel="stylesheet" href="/css/responsive.css">
+    <link rel="stylesheet" href="/css/sorteos.css"> <!-- #264 -->
     <style>
         /* In-app notification banner (foreground PWA) */
         .in-app-notification-banner {
@@ -536,6 +537,11 @@
             <button class="menu-item roulette-menu-btn" title="Ruleta diaria" role="menuitem"
                 onclick="if(window.VIP&&VIP.roulette)VIP.roulette.openFromMenu();">
                 <span class="menu-item-icon menu-item-svg"><svg viewBox="0 0 40 40" width="20" height="20" xmlns="http://www.w3.org/2000/svg" style="display:inline-block;vertical-align:middle;flex:none;"><circle cx="20" cy="20" r="18.5" fill="#0a0015"/><circle cx="20" cy="20" r="17.5" fill="none" stroke="#d4af37" stroke-width="3"/><path d="M20 20 L20.00 4.50 A15.5 15.5 0 0 1 30.96 9.04 Z" fill="#5b1a8c"/><path d="M20 20 L30.96 9.04 A15.5 15.5 0 0 1 35.50 20.00 Z" fill="#a3172d"/><path d="M20 20 L35.50 20.00 A15.5 15.5 0 0 1 30.96 30.96 Z" fill="#0f7a4f"/><path d="M20 20 L30.96 30.96 A15.5 15.5 0 0 1 20.00 35.50 Z" fill="#1d2e8f"/><path d="M20 20 L20.00 35.50 A15.5 15.5 0 0 1 9.04 30.96 Z" fill="#8a5a12"/><path d="M20 20 L9.04 30.96 A15.5 15.5 0 0 1 4.50 20.00 Z" fill="#0f6c7a"/><path d="M20 20 L4.50 20.00 A15.5 15.5 0 0 1 9.04 9.04 Z" fill="#7a1a5e"/><path d="M20 20 L9.04 9.04 A15.5 15.5 0 0 1 20.00 4.50 Z" fill="#2f5f1a"/><circle cx="20" cy="20" r="15.5" fill="none" stroke="rgba(0,0,0,.35)" stroke-width=".8"/><circle cx="20" cy="20" r="4.2" fill="#1a0033" stroke="#ffd700" stroke-width="1.4"/><polygon points="20,0.5 24,7.5 16,7.5" fill="#ffd700" stroke="#6b4e00" stroke-width=".8"/></svg></span><span class="menu-item-label">Ruleta diaria <span style="font-weight:600;color:#ffd700;font-size:11px;">(1 giro cada 24 h)</span></span>
+            </button>
+            <!-- #264 Sorteos: oculto hasta que la función esté prendida en COMANDOS → Funciones (lo muestra js/sorteos.js). -->
+            <button class="menu-item" id="menuSorteosBtn" title="Sorteos: anotate gratis" role="menuitem" style="display:none;"
+                onclick="if(window.VIP&&VIP.sorteos&&VIP.sorteos.open)VIP.sorteos.open()">
+                <span class="menu-item-icon">🏆</span><span class="menu-item-label">Sorteos <span style="font-weight:600;color:#00ff88;font-size:11px;">(anotate gratis)</span></span>
             </button>
             <!-- #215 Reembolso semanal (por planilla): detalle + RECLAMAR. js/weeklyrefund.js -->
             <button class="menu-item" title="Tu reembolso semanal" role="menuitem"
@@ -1017,6 +1023,10 @@
             <!-- Cartel de bonificación vigente (bono de carga activado por
                  una notificación). Render dinámico desde js/promobonus.js. -->
             <div id="promoBonusCard" style="display:none;"></div>
+            <!-- #264 SORTEOS: tarjetas de los sorteos. Las pinta js/sorteos.js y quedan ocultas si la función Sorteos está apagada en
+                 COMANDOS → Funciones (o no hay sorteos activos). Viven DENTRO de #homePanel: se ven en el modo "completo" (#244); el
+                 acceso que está siempre es el del menú ☰. -->
+            <div data-srt-cards id="srtHomeCards" hidden></div>
 
             <!-- Ruleta diaria: la celda vive ahora dentro del panel dorado
                  (.dash-top). -->
@@ -2216,6 +2226,7 @@
     </div>
     <script src="/js/activity.js"></script>
     <script src="/js/stories.js"></script>
+    <script src="/js/sorteos.js"></script> <!-- #264 -->
     <script src="/js/app.js"></script>
     
     <!-- ============================================

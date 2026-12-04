@@ -139,7 +139,7 @@ const _REF_FLOWS = [
   ['vip-payoutref', 'payout_refund'], ['vip-payout-', 'payout'], ['vip-roulette-', 'roulette'], ['vip-fire', 'fire'],
   ['vip-lvl-', 'vip'], ['vip-levelup', 'vip'], ['vip-nbatch', 'batch'], ['vip-welcome-', 'welcome_code'], ['vip-rf-', 'refund'],
   ['vip-cbk-', 'cashback'], ['vip-rake', 'rakeback'], ['vip-refcom-', 'referral'], ['vip-sdep-', 'movements'], ['vip-swd-', 'movements'],
-  ['vip-signup-', 'landing_signup']
+  ['vip-signup-', 'landing_signup'], ['vip-srt-', 'sorteo'] // #264 premios de sorteos
 ];
 function _flowFromReference(reference) {
   const r = String(reference || '');

@@ -104,5 +104,7 @@ const bankMovementSchema = new mongoose.Schema({
 bankMovementSchema.index({ direction: 1, matchStatus: 1, amount: 1, createdAt: -1 });
 // #183 Bandeja del banco: pendientes por dirección y cierre por día.
 bankMovementSchema.index({ direction: 1, matchStatus: 1, createdAt: -1 });
+// #264 (#271c) Sorteos: multicuenta por banco (titulares de los movimientos de un grupo de clientes).
+bankMovementSchema.index({ matchedUserId: 1, matchStatus: 1 });
 
 module.exports = mongoose.models['BankMovement'] || mongoose.model('BankMovement', bankMovementSchema);

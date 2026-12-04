@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-04** (última entrada: #263b)
+> **Última actualización: 2026-12-04** (última entrada: #264)
 
 ---
 
@@ -64,7 +64,7 @@
 > `node scripts/test-ganamos-adapter.js` · `node scripts/check-tdz.js` ·
 > `node scripts/test-cashback-formula.js` · `node scripts/test-rollover-multicuenta.js` ·
 > `node scripts/test-finpro-accounts.js` · `node scripts/test-finpro-webhook.js` · `node scripts/test-bank-rotation.js` (bancos, #251) ·
-> `node scripts/test-payout-guard.js` (candado anti pago doble, #253) · `node scripts/test-payout-source.js` (de qué cuenta sale un retiro, #262) · `node scripts/test-general-bonus.js` (bono general de carga, #263).
+> `node scripts/test-sorteos-rules.js` / `test-sorteos-server.js` / `test-sorteos-modes.js` / `test-sorteos-front.js` (sorteos, #264) · `node scripts/test-payout-guard.js` (candado anti pago doble, #253) · `node scripts/test-payout-source.js` (de qué cuenta sale un retiro, #262) · `node scripts/test-general-bonus.js` (bono general de carga, #263).
 >
 > **⚠️ Seguridad:** las capturas que el owner pegó el 2026-09-29 tenían cookies de
 > sesión VIVAS de la cuenta de agente `metawin100`. Se le avisó que cierre sesión para
@@ -73,6 +73,56 @@
 ---
 
 ## Sesión 2026-12-04
+
+### 264. 🏆 SORTEOS (mensual + Gran Sorteo) — réplica #271…#271d de BUFFALOGIROX (commit ce9d8ae), adaptada a los TRES modos de plataforma — APAGADO de fábrica — SW v140 · admin-sw v81
+
+**Qué es:** dos sorteos (mensual y Gran Sorteo) a los que el cliente se ANOTA desde la app. 1° premio por TICKETS (sorteo verificable:
+huella de la semilla + lista congelada al cierre, semilla revelada después), 2° y 3° por ranking de PUNTOS, SORTEO EXTRA en plata entre
+los que cargaron N veces, quincenales en plata del Gran Sorteo, aviso semanal a los no anotados, "¿Sirve?" y la explicación desde el chat.
+
+**Doble interruptor, los dos APAGADOS:** flag `sorteos` (COMANDOS → 🧩 Funciones) y `Config['sorteos'].enabled` (panel 🏆 Sorteos). Con
+el flag apagado las rutas dan `FEATURE_OFF`, el motor no corre y ni la PWA ni el panel muestran nada.
+
+**Qué hace en cada modo (`_sorteoEnv()` en server.js → `env` en `sorteos.normalize`):**
+
+| | manual (GANAMOS, default) | mijoker | girox |
+|---|---|---|---|
+| Puntos | sólo por CARGAS: +pts por día con carga y por semana constante | igual que manual | lo apostado con plata real (techo diario) + días con carga + semanas |
+| Tickets | 1 por día con carga + hitos (10 cargas, 1ª carga, 4 semanas) | igual que manual | además 1 cada N puntos de juego |
+| Stats de la plataforma | NO se piden (no existen) | NO se piden | `getPlayersStatsBatch` |
+| Premio en plata | `girox.creditGift` ⇒ **PlatformTask** para el agente (misma reference); `paid` = tarea creada (`paid.manual`, `taskId`) | INCOME por la API con la reference (libro mayor `PlatformOp`) | bono con el rollover propio de los sorteos |
+| Rollover de premios | no existe: `payout.rolloverX` forzado a 0, campo oculto | idem | `payout.rolloverX` (el global no lo pisa) |
+| Texto al cliente | "los carga un agente en tu usuario de GANAMOS y te avisamos por el chat" | "se acreditan en tu saldo (se pueden retirar)" | con o sin rollover, el que se aplica |
+
+En manual/mijoker NINGÚN texto (Bases, reglas, explicación, app, avisos) nombra lo apostado ni el rollover: no se inventa un dato que la
+plataforma no da. El desempate de puntos pasa a ser "quien hizo antes su primera carga del período".
+
+**Pago (los tres modos):** reference fija `vip-srt-…` (`sorteosRules.prizeRef`), en pasos: `credited` → Transaction con id fijo
+`srt-<ref>` → `paid` condicional. Doble click / reintento nunca paga ni crea dos tareas. Propio de cada modo:
+- **mijoker:** `unknown_outcome` ⇒ 409 `UNKNOWN_OUTCOME`, `payErr.unknown`, nota al staff, SIN "reintentá" (se concilia en 🔁 Operaciones
+  plataforma; el mismo botón después reconcilia contra el historial). `in_progress` ⇒ 409. `amount_mismatch` ⇒ 409 `AMOUNT_MISMATCH`.
+- **manual:** el listener de tareas llama a `_sorteoOnTaskSettled` (flow `sorteo`): deja en el acta `task.<userId>` = hecha / rechazada
+  y el panel lo muestra. Una tarea rechazada con la marca perdida ⇒ 409 `TASK_REJECTED` (la reference es única: se resuelve a mano).
+  Al marcarla hecha el cliente recibe el `/sys_ganamos_acreditado` de siempre.
+
+**Adaptaciones respecto del origen (lo que este repo no tiene):** sin equipos (`teamService`): marca única `BRAND_NAME || 'GANAMOS'`;
+"solo admin general" = `role === 'admin'`; sin `STAFF_SECTION_API` (no se sumó la sección al STAFF); sin `_ourHolderNames` (el control de
+titular repetido no excluye las cuentas propias); sin `_sendUserSystemMessage` (helper local `_sorteoSendMsg`); link de Comunidad =
+`/go/comunidad?u=`; sin `_alertMoneyAmbiguous` (nota al staff + op listener de mijoker). La PWA no usa `?v=`: sólo `CACHE_VERSION`.
+Se corrigió de paso un detalle del origen: el aviso semanal contaba 0 push enviados (leía `totals.recipients`, que no existe).
+
+**Archivos:** `src/services/sorteos.js`, `src/models/Sorteo{Counter,Entry,Image,Score,Ticket}.js`, bloque `// ===== #271 SORTEOS` de
+server.js (+ ganchos: `/api/config/access`, `metadata` en mensajes, `/sys_sorteo_*`, `link` del lote, listener de tareas),
+`featureFlags.js`, `NotifBatch.link`, índice de `BankMovement`, `_REF_FLOWS` de los adaptadores manual y mijoker (`vip-srt-` → `sorteo`),
+PWA (`public/js/sorteos.js`, `public/css/sorteos.css`, index.html, ui.js, chat.js, stories.js) y panel (admin.js, index.html, admin.css).
+
+**Tests:** `node scripts/test-sorteos-rules.js` · `test-sorteos-server.js` (bloque real, modo girox) · `test-sorteos-modes.js` (bloque
+real en manual / mijoker / girox: motor, textos y pago) · `test-sorteos-front.js` (PWA, 3 modos). Los 19 `scripts/test-*.js` pasan.
+
+**Sin probar / riesgos:** nada corrió contra un server ni un Mongo reales (todo en vm con mocks); mijoker nunca se probó contra su API;
+en los modos sin stats habrá muchos empates de puntos y los tickets dependen sólo de cargas (cargas mínimas repetidas en días distintos
+suman igual: mirar `dayDepositMin`); una tarea RECHAZADA por el agente deja el premio marcado `paid` (el panel lo muestra en rojo: hay
+que resolverlo con un regalo manual).
 
 ### 263. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, va el mayor — réplica #267/#268/#270/#270b de BUFFALOGIROX — admin-sw v79
 
