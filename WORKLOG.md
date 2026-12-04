@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-11-25** (última entrada: #262, con su sub-nota #262c)
+> **Última actualización: 2026-12-04** (última entrada: #263)
 
 ---
 
@@ -64,13 +64,63 @@
 > `node scripts/test-ganamos-adapter.js` · `node scripts/check-tdz.js` ·
 > `node scripts/test-cashback-formula.js` · `node scripts/test-rollover-multicuenta.js` ·
 > `node scripts/test-finpro-accounts.js` · `node scripts/test-finpro-webhook.js` · `node scripts/test-bank-rotation.js` (bancos, #251) ·
-> `node scripts/test-payout-guard.js` (candado anti pago doble, #253) · `node scripts/test-payout-source.js` (de qué cuenta sale un retiro, #262).
+> `node scripts/test-payout-guard.js` (candado anti pago doble, #253) · `node scripts/test-payout-source.js` (de qué cuenta sale un retiro, #262) · `node scripts/test-general-bonus.js` (bono general de carga, #263).
 >
 > **⚠️ Seguridad:** las capturas que el owner pegó el 2026-09-29 tenían cookies de
 > sesión VIVAS de la cuenta de agente `metawin100`. Se le avisó que cierre sesión para
 > invalidarlas.
 
 ---
+
+## Sesión 2026-12-04
+
+### 263. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, va el mayor — réplica #267/#268/#270/#270b de BUFFALOGIROX — admin-sw v79
+
+**Qué es (pedido del owner en el gemelo):** "dar un 20% en todas las cargas hasta el 30 sin que se tenga que cargar manual; si tiene
+varios bonos, el mayor; tope de plata por carga y un % para el resto; rollover configurable; sin bono si el cliente ya tiene saldo".
+Acá es la misma regla, ADAPTADA a las tres plataformas de este repo (manual GANAMOS por default, mijoker, girox).
+
+**Qué se hizo**
+- `Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs }` (`getGeneralDepositBonusConfig`).
+  Default APAGADO; para activarlo la fecha de fin es obligatoria (vale hasta las 23:59:59 ART de ese día, máximo ~3 meses; fechas
+  inexistentes como 31-nov se rechazan) y se apaga solo. Card "🎉 Bono general de carga" en COMANDOS (debajo del bono por instalar);
+  `GET/POST /api/admin/general-deposit-bonus` (POST solo `role === 'admin'`).
+- Entra por el pipeline de siempre, `_pendingBonusFor` (carga manual `/api/admin/deposit` y carga automática `hgcashAutoCarga`, hgcash y
+  Finpro): **va EL MAYOR**. Si el general supera la suma de pendientes (instalar app, ruleta, historia y — acá — el % del lote, que ya está
+  dentro de esa suma) los reemplaza por `{kind:'general'}`; empate ⇒ queda lo de antes. `_settlePendingBonuses` ahora recibe `ctx.parts`
+  y con el general NO consume nada (los otros quedan para la próxima carga).
+- Carga manual: un bono MAYOR puesto a mano por el cajero no se pisa (y entonces no se consumen los pendientes); con el general no se
+  marca usada la PromoBonus (lote/promo) ni el premio del fueguito. **El modal Depositar muestra el general** en la sugerencia del bono
+  (el perfil del chat trae `generalDepositBonus`): en GANAMOS el agente carga a mano en la plataforma lo que ve ahí — sin esto el sistema
+  registraba un bono que el agente no sabía que tenía que cargar.
+- Correcciones de las auditorías del gemelo, incluidas: límites `bonus.fixed_min/fixed_max` (debajo ⇒ sin general, arriba ⇒ recorte);
+  carga automática `duplicate`: mismo bono informado ⇒ liquida normal, distinto/desconocido ⇒ no liquida nada + aviso; avisos internos
+  (saldo / límites / sin revisar) con la carga ya registrada; tope del POST $100.000.000; `charged = true` apenas la plataforma confirma.
+
+**Diferencias con BUFFALOGIROX (adaptaciones)**
+- **Rollover:** solo con `PLATFORM_MODE=girox`. En manual (GANAMOS, #196) y mijoker no existe: el campo se oculta en el panel
+  (`platform-norollover`), el getter lo fuerza a null y ningún texto al cliente dice "rollover".
+- **Saldo máximo:** solo si la plataforma informa el saldo (girox / mijoker). En manual el campo se oculta (`platform-nobalance`) y el
+  POST rechaza un valor > 0 (no hay saldo que leer; si no, cada carga saldría "sin revisar el saldo").
+- **Límites de bono:** solo 1girox los informa; manual/mijoker devuelven 0 = sin límite (mismo código).
+- **Cómo viaja el bono:** manual = dentro de la PlatformTask (CARGA + BONO, el agente lo carga a mano); mijoker = segundo INCOME
+  `<ref>-bonus`; girox = dentro del depósito. El `duplicate` se resuelve por plataforma con `_depositDupBonus` (girox
+  `wagering.bonus`; manual la PlatformTask original; mijoker la PlatformOp `-bonus`).
+- **Lote:** acá el % del lote es una parte más de `_pendingBonusFor` (#198), no un `claimAutoPromoPercent` aparte ⇒ "va el mayor"
+  compara contra la suma con el lote incluido (en el gemelo, con pendientes Y lote a la vez, no miraba el lote: acá sí).
+- **Registro del bono:** no existe `_recordAppliedBonusTx` ni la fuente `general_deposit_bonus`: queda en la carga
+  (`metadata.generalBonus`) y en la Transaction `bonus` de la carga manual (`metadata.generalBonus:true`, sigue `source:'deposit_bonus'`).
+- Sin equipos ni "🚫 sin bonos automáticos" (#243 del gemelo) en este repo. Etiquetas de las notas unificadas en `_pendPartLabel`.
+
+**Validado:** `node --check` (server.js, admin.js, admin-sw.js), `check-tdz`, sin funciones duplicadas (server.js y admin.js),
+`scripts/test-general-bonus.js` (62 OK: fecha/cálculo, y `_pendingBonusFor` / `_settlePendingBonuses` / `_depositDupBonus` REALES
+corridos en vm con dobles por plataforma) y todos los demás `scripts/test-*.js` (incluido el login del panel).
+**NO probado:** contra ninguna plataforma real ni con una carga real; el panel no se abrió en un navegador; no se sabe si 1girox manda
+`wagering.bonus` en un `duplicate`. Riesgos anotados (heredados del gemelo): dos transferencias simultáneas del mismo cliente leen el
+mismo saldo; no hay "reintentar sin bono" si igual llega un `bonus_out_of_range`; en GANAMOS, si el agente rechaza la tarea de una
+carga automática, los bonos ya quedaron liquidados (igual que con los otros bonos pendientes, comportamiento previo). La sugerencia del
+modal no conoce el bono de historia (previo) ni el saldo/límites de la plataforma: lo que manda es lo que calcula el server.
+**Falta:** la auditoría independiente antes de pushear (regla del owner).
 
 ## Sesión 2026-11-25
 

@@ -2121,3 +2121,32 @@ Opcional por destino (`events.visita`). `_notifyVisit(req.user, {installed})` se
 reclama `User.lastVisitWebhookAt` (una cada 30 min por jugador, atómico) y recién ahí hace `outboundWebhook.notify('visita', …)` con
 `eventKey` `visita_<userId>_<ms>`. Body igual al resto + `visit: { installed }`. Solo rol `user` y con sesión; si ningún destino lo pidió
 no toca la base. Un punto nuevo de "el jugador abrió la app" llama a `_notifyVisit`.
+
+### Bono general de carga (#263, réplica #267/#268/#270/#270b de BUFFALOGIROX)
+`Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs }` →
+`getGeneralDepositBonusConfig()` (`active` = prendido + % > 0 + antes del fin del día `untilDate` en hora argentina; sin fecha nunca
+está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en COMANDOS; `GET/POST /api/admin/general-deposit-bonus`
+(GET staff, POST solo `role === 'admin'`; este repo no tiene equipos).
+- **Dónde engancha:** al FINAL de `_pendingBonusFor(user, monto)`: `computeInstallBonus(monto, cfg)` (pct hasta `capArs`, `excessPct`
+  sobre el resto). Si es MAYOR que `out.total` (acá el % de un lote vigente ya está sumado como parte `lote`, por eso no hace falta
+  el `_peekAutoPromoAmount` del gemelo), deja `parts = [{kind:'general'}]`, `generalOnly:true`, `mult`. Empate ⇒ queda lo de antes.
+  `_settlePendingBonuses` recibe `ctx.parts` (los DOS llamadores lo pasan) y con `'general'` vuelve sin consumir nada (instalar, ruleta,
+  historia y lote siguen vivos). No hay `_recordAppliedBonusTx` en este repo: el bono queda en la carga (`Transaction.bonus` +
+  `metadata.generalBonus`) y, en la manual, en la Transaction `bonus` (`metadata.generalBonus:true`).
+- **Carga manual (`/api/admin/deposit`):** un bono del cajero MAYOR que el general manda (y no se llama al settle); con el general no se
+  marca usada la `PromoBonus` (lote/promo) ni el premio del fueguito. El modal Depositar muestra el general en la sugerencia
+  (`renderDepositPendingBonus` con `user.generalDepositBonus` del perfil del chat): en GANAMOS el agente carga a mano lo que ve ahí.
+- **Carga automática (`hgcashAutoCarga`, hgcash y Finpro):** mismo `_pendingBonusFor` (nunca con multicuenta por banco). En modo manual
+  el bono viaja en la `PlatformTask` (CARGA + BONO); en mijoker como segundo INCOME `<ref>-bonus`; en 1girox dentro del depósito.
+- **Según la plataforma** (`PLATFORM_FEATURES`): `rolloverX` solo con rollover (1girox; validado contra `bonus.multipliers` al guardar y
+  en cada carga, viaja con `ignoreGlobalRollover:true`); `maxBalanceArs` solo si hay saldo (1girox / mijoker; en manual el POST lo
+  rechaza): una lectura `girox.getUserBalance(fresh)` con tope `GENERAL_BONUS_BALANCE_TIMEOUT_MS` (3 s) — saldo ≥ tope ⇒ sin general
+  (`generalSkippedNote`), sin respuesta ⇒ el bono va igual (`generalUncheckedNote`). Límites `bonus.fixed_min/fixed_max` de
+  `getPlatformConfig()` (solo 1girox los informa; manual/mijoker = 0): debajo del mínimo ⇒ sin general, arriba ⇒ recorte
+  (`generalRangeNote`). Las notas las emite cada llamador con la carga ya registrada.
+- **Carga repetida (`duplicate`) en el banco:** `_depositDupBonus(result)` lee el bono de aquel intento (1girox: `data.wagering.bonus`;
+  manual: `bonus.amount` de la PlatformTask original; mijoker: la PlatformOp `<ref>-bonus`). Mismo bono ⇒ camino normal (liquida);
+  distinto o desconocido ⇒ `_hgDupUnsure`: registra el informado (o $0), no liquida nada y avisa. `charged = true` se marca apenas la
+  plataforma confirma (antes de los updates de Mongo).
+- ⚠️ Decisiones del owner (en el gemelo, 2026-12-04): un general con rollover sobre un bono activo PISA el anterior (1girox) y el general
+  se aplica a toda carga manual, también las "sin transferencia". Test: `node scripts/test-general-bonus.js`.

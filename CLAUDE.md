@@ -225,6 +225,12 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   manual, pisando el bono del agente si hay pendientes; nunca en multicuenta) vía
   `_pendingBonusFor` + `_settlePendingBonuses`. Un flujo de carga nuevo tiene que
   pasar por ahí.
+- **Bono general de carga (#263, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
+  obligatoria, se apaga solo) entra al FINAL de `_pendingBonusFor` como `kind:'general'` y **reemplaza** a los demás si es mayor
+  (`out.generalOnly`, `out.mult`); `_settlePendingBonuses` corta ahí si recibe `ctx.parts` (todo llamador nuevo TIENE que pasarlas).
+  Una fuente nueva de % en la carga se suma ANTES de ese bloque. Un efecto nuevo de "la carga salió con bono" en la carga manual
+  (marcar una promo usada) se saltea con `_autoBonus && _pend.generalOnly`. Rollover propio solo en girox; saldo máximo solo con
+  `PLATFORM_FEATURES.balance`. Test: `node scripts/test-general-bonus.js`. Detalle en ARCHITECTURE "Bono general de carga".
 - **Lotes con % (#198, réplica #172/#173 del gemelo, 2026-09-29):** el % de un lote lo
   aplica el SISTEMA en la carga (manual y hgcash) vía `_pendingBonusFor` con el
   MISMO tope del bono app (`_loteBonusAmount`: % hasta `capArs`, excedente al

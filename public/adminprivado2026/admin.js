@@ -5106,9 +5106,28 @@ function renderDepositPendingBonus() {
         suggested += b;
         parts.push('🎟️ <b>+' + p + '% del lote</b>' + escapeHtml(lb.capTxt || '') + ' (vigente)' + (amount > 0 ? ' → <b>' + money(b) + '</b>' + (excess > 0 && exPct < p ? ' (' + money(base) + ' al ' + p + '% + ' + money(excess) + ' al ' + exPct + '%)' : '') : ''));
     }
+    // #263 BONO GENERAL DE CARGA vigente: va EL MAYOR (no se suma). Si gana, los otros pendientes NO se gastan.
+    const gb = u.generalDepositBonus;
+    let _gbWins = false;
+    if (gb && Number(gb.pct) > 0) {
+        const cap = gb.capArs > 0 ? gb.capArs : amount;
+        const g = Math.floor(Math.min(amount, cap) * gb.pct / 100 + Math.max(0, amount - cap) * gb.excessPct / 100);
+        const gTxt = '🎉 <b>Bono general de carga ' + gb.pct + '%</b>' + (gb.capArs > 0 ? ' (hasta ' + money(gb.capArs) + ', el resto al ' + gb.excessPct + '%)' : '') +
+            (gb.untilDate ? ' — vale hasta el ' + String(gb.untilDate).split('-').reverse().join('/') : '') + (amount > 0 ? ' → <b>' + money(g) + '</b>' : '') +
+            (gb.maxBalanceArs > 0 ? ' <span style="color:#ffb347;">(no va si el cliente ya tiene ' + money(gb.maxBalanceArs) + ' o más de saldo)</span>' : '');
+        if (amount > 0 && g > suggested) {
+            _gbWins = true;
+            const others = parts.splice(0, parts.length);
+            parts.push(gTxt);
+            if (others.length) parts.push('<span style="opacity:.6;text-decoration:line-through;">' + others.join(' · ') + '</span> <span style="color:#aaa;">(quedan para su próxima carga: va el mayor)</span>');
+            suggested = g;
+        } else {
+            parts.push('<span style="opacity:.75;">' + gTxt + (amount > 0 && parts.length ? ' — no va: el otro bono es mayor' : '') + '</span>');
+        }
+    }
     if (!parts.length) { group.style.display = 'none'; _depositSuggestedBonus = null; return; }
     group.style.display = '';
-    hint.innerHTML = parts.join('<br>') + (amount > 0 ? '<div style="margin-top:6px;color:#7fffb0;font-weight:800;">Bono: ' + money(suggested) + ' — lo aplica el SISTEMA solo al cargar (aunque pongas otro bono o ninguno) y queda marcado como usado.</div>' : '<div style="margin-top:4px;color:#aaa;">Escribí el monto y te muestro el bono que va a aplicar el sistema.</div>');
+    hint.innerHTML = parts.join('<br>') + (amount > 0 ? '<div style="margin-top:6px;color:#7fffb0;font-weight:800;">Bono: ' + money(suggested) + ' — lo aplica el SISTEMA solo al cargar' + (_gbWins ? ' (si ponés a mano un bono MAYOR, va el tuyo)' : ' (aunque pongas otro bono o ninguno) y queda marcado como usado') + '.</div>' : '<div style="margin-top:4px;color:#aaa;">Escribí el monto y te muestro el bono que va a aplicar el sistema.</div>');
     if (amount > 0 && _depositSuggestedBonus !== suggested) {
         _depositSuggestedBonus = suggested;
         document.querySelectorAll('.bonus-options button').forEach(b => b.classList.remove('active'));
@@ -6343,6 +6362,7 @@ async function loadCBUConfig() {
     if (_pfc.rollover) loadBonusRolloverCfg();
     // #188 Regla del bono por instalar la app (solo admin general)
     loadInstallBonusCfg();
+    loadGeneralDepositBonusCfg(); // #263 bono general de carga
     // Cargar el estado de los niveles VIP (solo admin general)
     if (!_manual) loadVipLevelsConfig();
     // Cargar los premios del fueguito (solo admin general)
@@ -7294,6 +7314,62 @@ async function saveInstallBonusCfg() {
 }
 window.saveInstallBonusCfg = saveInstallBonusCfg;
 window.loadInstallBonusCfg = loadInstallBonusCfg;
+
+// ---- #263 Bono general de carga (COMANDOS; réplica #267/#268/#270 de BUFFALOGIROX) ----
+// Con plataforma sin rollover (GANAMOS / mijoker) el campo de rollover se oculta y se manda vacío; sin saldo legible
+// (GANAMOS) el de "saldo máximo" se oculta y se manda 0 (el server lo rechaza si no).
+let _gbState = { generalRollover: null, active: false, expired: false, features: { rollover: false, balance: false } };
+function _gbVals() {
+    const v = (id) => { const el = document.getElementById(id); return el ? String(el.value).trim() : ''; };
+    const f = _gbState.features || {};
+    return { pct: Math.round(Number(v('gbPct')) || 0), capArs: Math.round(Number(v('gbCap')) || 0), excessPct: Math.round(Number(v('gbExcess')) || 0),
+        untilDate: v('gbUntil'), maxBalanceArs: f.balance ? Math.round(Number(v('gbMaxBal')) || 0) : 0,
+        rolloverX: (!f.rollover || v('gbRollover') === '') ? null : Math.round(Number(v('gbRollover'))) };
+}
+function _gbPreview() {
+    const el = document.getElementById('gbPreview'); if (!el) return;
+    const c = _gbVals(), f = _gbState.features || {};
+    const money = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+    const bonus = (a) => { const cap = c.capArs > 0 ? c.capArs : a; return Math.floor(Math.min(a, cap) * c.pct / 100 + Math.max(0, a - cap) * c.excessPct / 100); };
+    const ex = c.capArs > 0 ? c.capArs * 2 : 20000;
+    const roll = !f.rollover ? '' : ' Rollover: ' + (c.rolloverX == null ? ('el general' + (_gbState.generalRollover != null ? ' (hoy x' + _gbState.generalRollover + ')' : '')) : 'x' + c.rolloverX) + '.';
+    el.textContent = (c.capArs > 0 ? c.pct + '% hasta ' + money(c.capArs) + ' de carga y ' + c.excessPct + '% sobre el resto. ' : c.pct + '% sobre toda la carga. ') +
+        'Ejemplo: carga ' + money(ex) + ' → ' + money(bonus(ex)) + ' de bono.' + roll + (c.maxBalanceArs > 0 ? ' Solo si el cliente tiene menos de ' + money(c.maxBalanceArs) + ' de saldo al cargar.' : '');
+    const en = document.getElementById('gbEnabled'), lb = document.getElementById('gbEnabledLabel');
+    if (lb) lb.innerHTML = en && en.checked
+        ? (_gbState.expired ? '<b style="color:#f59e0b;">VENCIDO</b> — la fecha ya pasó: no se está aplicando. Poné una fecha nueva y guardá.'
+            : '<b style="color:#4ade80;">ACTIVADO</b> — se suma solo en todas las cargas' + (c.untilDate ? ' hasta el ' + c.untilDate.split('-').reverse().join('/') + ' inclusive' : ''))
+        : '<b style="color:#f87171;">DESACTIVADO</b> — las cargas van sin este bono';
+}
+async function loadGeneralDepositBonusCfg() {
+    const form = document.getElementById('genBonusForm'), header = document.getElementById('genBonusHeader');
+    try {
+        const r = await authFetch('/api/admin/general-deposit-bonus');
+        if (!r.ok) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
+        const c = await r.json();
+        if (form) form.style.display = ''; if (header) header.style.display = '';
+        _gbState = { generalRollover: c.generalRollover, active: !!c.active, expired: !!c.expired, features: c.features || { rollover: false, balance: false } };
+        const set = (id, v) => { const el = document.getElementById(id); if (el) { el.value = v == null ? '' : v; if (!el._wired) { el._wired = true; el.addEventListener('input', () => { _gbState.expired = false; _gbPreview(); }); } } };
+        set('gbPct', c.pct); set('gbCap', c.capArs); set('gbExcess', c.excessPct); set('gbUntil', c.untilDate); set('gbRollover', c.rolloverX); set('gbMaxBal', c.maxBalanceArs || '');
+        const en = document.getElementById('gbEnabled'); if (en) en.checked = c.enabled === true;
+        _gbPreview();
+    } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
+}
+async function saveGeneralDepositBonusCfg() {
+    try {
+        const body = Object.assign({ enabled: !!(document.getElementById('gbEnabled') || {}).checked }, _gbVals());
+        const r = await authFetch('/api/admin/general-deposit-bonus', { method: 'POST', body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        _gbState.active = !!j.active; _gbState.expired = !!j.expired;
+        showToast(j.active ? '✅ Bono general ACTIVADO: ' + j.pct + '% en todas las cargas hasta el ' + String(j.untilDate || '').split('-').reverse().join('/') : '⛔ Bono general DESACTIVADO (guardado)', 'success');
+        _gbPreview();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+window.loadGeneralDepositBonusCfg = loadGeneralDepositBonusCfg;
+window.saveGeneralDepositBonusCfg = saveGeneralDepositBonusCfg;
+window._gbPreview = _gbPreview;
+
 
 // ---- Rollover GLOBAL de bonos (#184) ----
 // Radios x0/x2/x3/x5/x10. Los que la plataforma NO permite (bonus.multipliers
