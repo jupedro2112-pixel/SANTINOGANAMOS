@@ -183,7 +183,11 @@ function make(MODE) {
     findUserByUsernameCI: async (n) => users.find((u) => u.username.toLowerCase() === String(n).toLowerCase()) || null, _taskKindLabel: (k) => (k === 'gift' ? 'Regalo' : k), _taskFlowLabel: (f) => f || '',
     _sendSystemMessageToUser: async (id, username, text) => { store.sysMsgs.push({ id, username, text }); }, DailyRouletteSpin: { updateOne: () => Promise.resolve({}) }, _wrfOnTaskSettled: async () => null, _signupTaskSettled: async () => {},
     sendNotificationToUsernames: async (U, names, title, body, data) => { store.pushes.push({ names, title, body, data }); return { success: true, successCount: names.length }; }, _emitAdminOnlyChatNote: async (id, u, t) => { store.notes.push(t); } };
-  vm.createContext(ctx); vm.runInContext(block, ctx);
+  // #264g: sin API los sorteos no se pueden prender. Para seguir ejercitando el código de los modos sin stats, acá se suelta ese candado
+  // (y se comprueba aparte que el candado real existe en server.js).
+  const LOCK = 'const SORTEOS_NO_API_LOCK = PLATFORM_NO_STATS;';
+  if (block.split(LOCK).length !== 2 || !/async function _sorteosOn\(\) \{ if \(SORTEOS_NO_API_LOCK\) return false;/.test(block)) throw new Error('#264g: falta el candado de Sorteos sin API');
+  vm.createContext(ctx); vm.runInContext(block.replace(LOCK, 'const SORTEOS_NO_API_LOCK = false;'), ctx);
   if (MODE === 'manual') vm.runInContext(TASK_LISTENER_SRC, ctx); // el listener REAL de tareas (server.js)
   if (MODE === 'mijoker') vm.runInContext(OP_LISTENER_SRC, ctx);  // el listener REAL del libro mayor (server.js)
   const call = async (key, req) => {

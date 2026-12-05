@@ -16983,6 +16983,7 @@ app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res
   try {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general.' });
     const patch = (req.body && typeof req.body.features === 'object') ? req.body.features : (req.body || {});
+    if (PLATFORM_NO_STATS && patch && patch.sorteos === true) return res.status(400).json({ error: 'Sorteos no está disponible en esta plataforma: no tiene API de lo jugado.' }); // #264g
     const info = await featureFlags.set(patch, req.user.username);
     if (info.changed.length) {
       logger.info(`[features] ${req.user.username}: ${info.changed.map(k => k + '=' + (info.after[k] ? 'ON' : 'OFF')).join(', ')}`);
@@ -29046,7 +29047,9 @@ const SORTEO_PAID_DEFAULT = PLATFORM_MANUAL ? '🎉 ¡Felicitaciones! Ganaste {m
 const SORTEO_PAY_HINT = PLATFORM_MANUAL ? ' Queda como tarea en "Pendientes GANAMOS": el agente lo carga a mano.' : '';
 const SORTEO_NUDGE_DEFAULT = (PLATFORM_NO_STATS ? 'Cargás' : 'Jugás') + ' pero todavía no estás anotado. Anotate gratis en 1 toque y entrá al sorteo del {premio}.';
 const SORTEO_EXPLAIN_DEFAULT = '🏆 Te explico los SORTEOS en corto:\n\n{mensual}\n\n{gran}\n\n🧮 Puntos (ranking, 2° y 3° premio): {puntos}.{bonos}{desempate}\n\n🎟️ Tickets (1° premio): {tickets}. Cada ticket es un número a tu nombre que ves en "Mis tickets"; al cierre publicamos la huella del sorteo y el día del sorteo la semilla: cualquiera puede verificar el ganador.\n\nTodo se actualiza cada hora y ves tu puesto, tus puntos y tus tickets en vivo, con los demás nombres tapados.\n\n📝 Para participar tenés que anotarte desde la app ({requisitos}). Son dos sorteos separados: te anotás en cada uno.\n\n{extra}💵 Los premios se cobran {pago}, al titular de la cuenta.\n\n👉 Tocá el botón de abajo para ver los premios, el ranking y anotarte. ¡Suerte! 🍀';
-async function _sorteosOn() { try { return await featureFlags.isOn('sorteos'); } catch (_) { return false; } }
+// #264g (owner 2026-12-05): sin API de lo jugado (modo manual GANAMOS / mijoker) los Sorteos quedan SIN poder habilitarse: apagados aunque la llave diga otra cosa.
+const SORTEOS_NO_API_LOCK = PLATFORM_NO_STATS; // (nombre aparte para que los tests de modos puedan seguir ejercitando el código viejo)
+async function _sorteosOn() { if (SORTEOS_NO_API_LOCK) return false; try { return await featureFlags.isOn('sorteos'); } catch (_) { return false; } }
 const _sorteoGate = async (req, res, next) => {
   try { if (!(await _sorteosOn())) return res.status(404).json(SORTEO_OFF); next(); }
   catch (_) { res.status(500).json({ error: 'Error del servidor' }); }

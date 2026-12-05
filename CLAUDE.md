@@ -459,6 +459,8 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Sorteos sin API = no se habilitan (owner, 2026-12-05):** en modo manual GANAMOS y mijoker (sin API de lo jugado) la función Sorteos no se puede prender (`_sorteosOn()` + rechazo en `POST /api/admin/features`). No reabrirlo sin que el owner lo pida.
+
 - **Bono general de carga: el % lo elige el owner (owner, 2026-12-04):** el bono general NO lleva el tope de 30% de los bonos
   automáticos ni ningún otro tope de % fuera del rango del panel (1–200%): se configura el bono que el owner quiera. Y va en TODA carga
   manual (también correcciones/devoluciones hechas desde el modal de carga): NO agregar un tilde "sin bono general". No cambiar ninguna
