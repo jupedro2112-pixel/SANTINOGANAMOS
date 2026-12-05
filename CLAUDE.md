@@ -459,6 +459,9 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Sorteos — quién ve y quién toca (owner, 2026-12-05):** la sección Sorteos del panel la pueden VER todos los roles del panel; configurar y acreditar premios, solo el admin general (sea o no el owner). No restringir la lectura ni abrir la escritura sin que lo pida.
+- **Reenvío de webhooks de hgcash (owner, 2026-12-05):** el destino por defecto del reenvío (a otra app) es INTENCIONAL: sirve para usar la misma cuenta hgcash en dos apps. No quitarlo ni cambiarlo sin que el owner lo pida.
+
 - **Sorteos sin API = no se habilitan (owner, 2026-12-05):** en modo manual GANAMOS y mijoker (sin API de lo jugado) la función Sorteos no se puede prender (`_sorteosOn()` + rechazo en `POST /api/admin/features`). No reabrirlo sin que el owner lo pida.
 
 - **Bono general de carga: el % lo elige el owner (owner, 2026-12-04):** el bono general NO lleva el tope de 30% de los bonos
