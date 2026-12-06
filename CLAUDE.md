@@ -122,12 +122,26 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   vacío, la API no lo informa).
 - `src/services/` — lógica (referidos, notificaciones, otp, metaCapi, fbAds, hgcash,
   comprobantes IA, analítica publicistas…).
+- `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#265, réplica #242 de AUTOREEMBOLSOSjygactivo; llave `dniCbu`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` → "CBU por DNI".
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#251; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
 - `public/` — PWA del cliente (namespace global `window.VIP`, SW único
   `firebase-messaging-sw.js`). `public/adminprivado2026/` — panel admin (~12k líneas
   de admin.js, cookie httpOnly, SW propio `admin-sw.js` con scope /adminprivado2026/).
 
 ## Cosas que NO hay que romper (gotchas)
+
+- **CBU por DNI (#265, réplica #242 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `dniCbu` + `Config['dniCbu']`):** todo lugar NUEVO que le muestre o le valide el CBU
+  a un cliente pasa por la función central `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo). El especial vive solo en
+  `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN carga automática).
+  `User.dni` guarda SIEMPRE el DNI (nunca CUIT/CUIL), sale solo de `dniCbu.dniFromIdDoc` sobre un campo de ORIGEN, jerarquía manual >
+  banco > comprobante, sin pisar. **Defensas que no se aflojan sin el owner:** el banco enseña solo con la carga AUTOMÁTICA de una
+  entrante (`LINK_SOURCES` / `LINK_STATES`; nunca lo asignado a mano ni un saliente); el comprobante solo si el DESTINO leído es una
+  cuenta nuestra y el origen / ordenante no somos nosotros; Finpro solo con clave de origen inequívoca o la marca `fromCUITSource`.
+  Aprender el DNI va SIN `await` en los flujos de carga. Los campos `dni*` / `cbuMode*` son `select:false`: no mandarlos a la app, a
+  publicistas ni a un log en claro (`maskDni`); las notas internas del chat no llevan el DNI (las ve `comunidad`). No renombrar
+  `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====` (conservan el número del origen; el "#242" de ESTE repo es el alta
+  por landing, otra cosa). El pedido a la IA de comprobantes sin la función tiene que seguir siendo byte a byte el de siempre
+  (`PROMPT`; los documentos solo con `opts.payerDoc`). Detalle en `docs/ARCHITECTURE.md` → "CBU por DNI". Test: `node scripts/test-dni-cbu.js`.
 
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al
   `require()`. Por eso hay lazy getters en `src/middlewares/auth.js` y rutas.
@@ -459,6 +473,10 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
+  ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
+  por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca
+  se le anota a un cliente el documento de una cuenta NUESTRA ni el de un tercero por un vínculo hecho a mano ("que no sea un descontrol").
 - **Sorteos — quién ve y quién toca (owner, 2026-12-05):** la sección Sorteos del panel la pueden VER todos los roles del panel; configurar y acreditar premios, solo el admin general (sea o no el owner). No restringir la lectura ni abrir la escritura sin que lo pida.
 - **Reenvío de webhooks de hgcash (owner, 2026-12-05):** el destino por defecto del reenvío (a otra app) es INTENCIONAL: sirve para usar la misma cuenta hgcash en dos apps. No quitarlo ni cambiarlo sin que el owner lo pida.
 
