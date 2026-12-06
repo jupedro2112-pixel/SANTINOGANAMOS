@@ -80,8 +80,7 @@
 
 ### 265. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL (APAGADO de fábrica) — réplica del #242 / #242b / #242c de AUTOREEMBOLSOSjygactivo (commit 37e50bd) — admin-sw v84
 
-**Estado: en la rama `dni-cbu` (commit de resguardo + correcciones de la auditoría #265b en el árbol), EN AUDITORÍA: no va a `main`
-todavía. Apagado de fábrica: desplegar no cambia nada. No toca `platformService.js`, los clientes de plataforma ni Sorteos. PWA sin cambios
+**Estado: auditado en dos pasadas (con las correcciones #265b y #265c de abajo). Apagado de fábrica: desplegar no cambia nada. No toca `platformService.js`, los clientes de plataforma ni Sorteos. PWA sin cambios
 (sigue v143).** En el código las marcas conservan el número del ORIGEN (`#242 CBU POR DNI`), como se hizo con Sorteos (`#271`):
 **ojo, acá "#242" a secas también es el alta por landing** — son cosas distintas.
 
