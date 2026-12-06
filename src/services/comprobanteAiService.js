@@ -129,7 +129,7 @@ let _docsWarned = false;
 // objeto (si vinieron en otro aparte, no se toman: ante la duda, sin DNI).
 function _firstJsonObject(text) {
   if (!text || typeof text !== 'string') return null;
-  let first = null, start = -1, depth = 0, inStr = false, esc = false;
+  let start = -1, depth = 0, inStr = false, esc = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (start === -1) { if (ch === '{') { start = i; depth = 1; inStr = false; esc = false; } continue; }
@@ -146,12 +146,11 @@ function _firstJsonObject(text) {
       try { o = JSON.parse(text.slice(start, i + 1)); } catch (_) { o = null; }
       start = -1;
       if (o && typeof o === 'object' && !Array.isArray(o)) {
-        if (Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o;
-        if (!first) first = o;
+        if (Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o; // EXIGE la clave principal: otro objeto no es la lectura
       }
     }
   }
-  return first;
+  return null; // ningún objeto trae `es_comprobante` ⇒ no hay lectura (error, como siempre)
 }
 
 // #242 CBU POR DNI (#265, corrección de la auditoría): lo que se GUARDA con el comprobante (`rawText`) cuando se pidieron

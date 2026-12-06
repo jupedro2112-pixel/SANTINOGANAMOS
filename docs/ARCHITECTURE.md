@@ -2221,7 +2221,7 @@ está activo; máx. ~3 meses al guardar). Card "🎉 Bono general de carga" en C
 
 ---
 
-## CBU por DNI (#265, réplica #242 / #242b / #242c de AUTOREEMBOLSOSjygactivo) — APAGADO de fábrica
+## CBU por DNI (#265, réplica #242 / #242b / #242c / #242d de AUTOREEMBOLSOSjygactivo) — APAGADO de fábrica
 
 A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuenta sin carga automática); al resto, el de siempre.
 
@@ -2254,9 +2254,17 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **IA de comprobantes (distinto del origen):** acá el pedido es un solo texto con respuesta en JSON libre. `analyzeComprobante(content,
   { payerDoc:true })` manda `USER_TEXT_DOCS` (`_buildDocsText`: el `PROMPT` con las dos viñetas ANTES de "Respondé ÚNICAMENTE…" y una sola
   lista final de claves; ancla faltante ⇒ `null` ⇒ pedido de siempre + un aviso) y devuelve `payerDocs` aparte. Si el parseo de siempre
-  falla, `_firstJsonObject` rescata el primer objeto con `es_comprobante` (solo con documentos pedidos). Lo que se guarda en `rawText`
+  falla, `_firstJsonObject` rescata el primer objeto con `es_comprobante` (solo con documentos pedidos; si ninguno la trae no hay
+  lectura: nunca "el primero que haya"). Lo que se guarda en `rawText`
   sale de `_safeRawText`: lista blanca de las 11 claves de siempre, solo escalares; lista / anidado / documento repetido ⇒ `null`;
   nunca el texto crudo. Sin `payerDoc` todo es byte a byte lo de siempre (`parseJsonLoose` no se toca).
+- **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwnAuto` lee del banco qué documentos y nombres son NUESTROS
+  (memoria de 15 min, UNA lectura en curso compartida vía `_dniCbuOwnAutoRead`, que nunca tira; fallo ⇒ reintento al minuto y
+  `failSince` = primer fallo de la racha). Mientras no hubo ninguna lectura buena (`own.autoOk === false`) NINGUNA fuente automática
+  aprende: comprobante y movimiento del banco contestan `skip:'own_unknown'`, y la recorrida da 503 `OWN_UNKNOWN` antes de buscar la
+  tanda (no avanza el cursor). La tarjeta avisa las dos situaciones (sin lista / relectura fallando hace más de 1 h, con la lista
+  vieja en uso). Lo del banco se recupera con la recorrida; lo de un comprobante de ese rato no se recupera solo. Límite: `autoOk`,
+  `failSince` y los avisos son por INSTANCIA (la tarjeta puede no ver el problema de otra) y `autoOk` arranca en `false` tras un deploy.
 - **Modo manual (GANAMOS):** la carga automática deja la transferencia `auto_charged` + `chargeSource:'auto'` y una `PlatformTask`
   pendiente; el DNI se aprende en ese momento (la transferencia ya está verificada con el banco y vinculada al comprobante del cliente).
 - **No existe acá:** la IA de auditoría de chats (`_systemFactsForAi`) ni el estado `other_cbu`; no hay nada enganchado ahí.
@@ -2276,5 +2284,6 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - No sumar el CBU especial a `Config['cbu']`, `ownCbus`, la rotación ni las cuentas de un banco: dejaría de ser "sin carga automática".
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
 - El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
+- Toda fuente NUEVA de DNI automático mira `own.autoOk` antes de aprender (y `_dniCbuOwnAutoRead` no puede tirar: todo dentro de su `try`).
 - Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #265, límites conocidos).
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).

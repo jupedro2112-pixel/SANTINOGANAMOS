@@ -135,6 +135,31 @@ si o si" y "q no confunda el dni del q envia con el banco titular y lo anote mal
   `_dniCbuDecorateUsers` → caso por rol + único escritor de `cbuSpecial`), más los casos y mutaciones de los tres puntos de arriba.
 - Los comentarios de los enganches dicen `#242 CBU POR DNI (#265)` (acá "#242" a secas es el alta por landing).
 
+**#265c — réplica del #242d del origen + cierre de la auditoría (2026-12-06):**
+- **La fuente BANCO lleva la misma defensa que el comprobante:** sin haber podido leer del banco qué documentos son NUESTROS
+  (`own.autoOk === false`), `_dniCbuLearnFromMovement` no aprende (`{ op:'none', skip:'own_unknown' }`). Criterio del dueño: ante la
+  duda no se guarda ningún DNI. El enganche de la carga sigue SIN `await`.
+- **Recorrida** (`POST /api/admin/dni-cbu/backfill`) en ese estado: 503 `OWN_UNKNOWN`, mirado ANTES de buscar la tanda; no recorre ni
+  avanza el cursor (si recorriera con todo frenado, esas transferencias quedarían salteadas para siempre). El panel muestra el motivo
+  y ya no lo tapa con "Listo: 0 transferencias…" (`admin-sw` v85).
+- **Avisos en la tarjeta:** "NO se toma ningún DNI solo…" mientras no haya lista leída; "Hace N h que no se pueden releer…" si la
+  relectura falla hace más de 1 h (`failSince` conserva el PRIMER fallo; `autoOk` no cambia: la última lista se sigue usando).
+- **Una sola lectura en curso** por instancia (`_dniCbuOwnAuto` comparte la promesa de `_dniCbuOwnAutoRead`, que nunca tira).
+- **Qué se recupera después y qué no:** lo salteado del BANCO, tocando "🔎 Tomar DNI de transferencias anteriores" (camina
+  `BankMovement`). Lo salteado de un COMPROBANTE no lo recupera nadie: ese cliente sigue con el CBU de todos (lado seguro) o se le
+  carga el DNI a mano.
+- **Límite conocido (no se cambia):** `autoOk`, `failSince` y los dos avisos son de LA INSTANCIA que atiende la tarjeta; con varias
+  instancias la tarjeta puede no mostrar el problema de otra. `autoOk` arranca en `false` tras cada deploy: la primera lectura se hace
+  en la primera carga automática (sin demorarla); solo queda sin aprender si esa lectura falla, y se reintenta al minuto.
+- **Condiciones del destino verificadas:** todo lo que puede fallar en `_dniCbuOwnAutoRead` está dentro del `try`; las dos
+  agregaciones llevan `.option({ maxTimeMS: 8000 })`; la conexión que usa `server.js` (`config/database.js`) tiene `socketTimeoutMS: 45000`.
+- **El rescate de la IA EXIGE `es_comprobante`:** `_firstJsonObject` ya no cae a "el primer objeto que haya" cuando ninguno trae la
+  clave principal; en ese caso no hay lectura (error como siempre, sin texto crudo).
+- **Conocido y PREVIO (no es de este cambio, no se arregló):** `scripts/test-weekly-refund-flow.js` es intermitente también en
+  `main` (caso "fecha en el pasado = sale ahora, una sola tanda": compara `availableAt <= new Date()` al milisegundo). Medido
+  2026-12-06: 3 de 25 en una copia de `main`; en la rama, 1 de 12 en una tanda y 0 de 10 en otra.
+- Test: `node scripts/test-dni-cbu.js` 392 OK (345 antes del #265c).
+
 **Qué DIFIERE del origen (y por qué):**
 1. **IA de comprobantes:** acá el pedido es UN solo texto (`PROMPT`) con respuesta en JSON libre (no hay `output_config` / esquema de
    salida). Con la función activa se manda `USER_TEXT_DOCS` (el `PROMPT` con las dos viñetas y las dos claves intercaladas, ver
@@ -158,7 +183,7 @@ comandos con un CBU tipeado a mano son texto fijo; cierre diario: lo que entra a
 "otro banco"; base nueva sin movimientos del banco ⇒ cargar "Documentos NUESTROS" al activar. El webhook de Finpro no se probó de
 punta a punta (solo regla + parser).
 
-**Verificación:** `node scripts/test-dni-cbu.js` 345 OK (299 antes del #265b) (mismas verificaciones y control de mutación; adaptadas: lista de
+**Verificación:** `node scripts/test-dni-cbu.js` 392 OK (299 antes del #265b, 345 antes del #265c) (mismas verificaciones y control de mutación; adaptadas: lista de
 dependencias sin `_factsCache`, 10 lectores de `getConfig('cbu')`, pedido a la IA sin esquema, distintivo, versiones v84 / v143);
 `node scripts/check-tdz.js` OK; sin `function` duplicadas en `server.js` ni `admin.js`; los 20 `scripts/test-*.js` exit 0. E2E local
 con el server real en modo manual (mongod en memoria, IA falsa, todo en 127.0.0.1): llave apagada = 17 salidas idénticas a `main`
