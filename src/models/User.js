@@ -750,7 +750,7 @@ userSchema.index({ 'fcmTokens.token': 1 });
 // countDocuments/find por role + rango de lastLogin.
 userSchema.index({ role: 1, lastLogin: 1 });
 // #242 CBU por DNI: "¿en cuántas cuentas está este DNI?" (chequeo cruzado). Parcial: solo usuarios que tienen DNI.
-// #242: índices PARCIALES por existencia (casi ningún usuario tiene estos campos). El filtro es `$exists:true` y no
+// #242 CBU POR DNI (#265): índices PARCIALES por existencia (casi ningún usuario tiene estos campos). El filtro es `$exists:true` y no
 // `$type:'string'`: con `$type` el planificador NO usa el índice para `{ dni: X }` (medido: recorría toda la colección).
 // Llevan nombre propio para no chocar con una definición anterior del mismo campo si alguna base llegó a crearla.
 userSchema.index({ dni: 1 }, { name: 'dni_exists_1', partialFilterExpression: { dni: { $exists: true } } });

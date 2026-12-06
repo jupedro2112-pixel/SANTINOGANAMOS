@@ -93,21 +93,89 @@ const PROMPT = [
   ' "banco": string|null, "fecha": string|null}'
 ].join('\n');
 
-// #242 CBU por DNI: SOLO cuando el llamador lo pide (`opts.payerDoc`, función prendida) se suman dos campos al pedido: el
+// #242 CBU POR DNI (acá #265): SOLO cuando el llamador lo pide (`opts.payerDoc`, función prendida) se suman dos campos al pedido: el
 // documento del que ENVÍA y el del que RECIBE, por separado. Sin `opts.payerDoc` el pedido es byte a byte el de siempre.
-// (Adaptación de este repo: acá el pedido es UN solo texto y la respuesta es JSON libre, sin esquema de salida; por eso los
-// dos campos se piden como claves ADICIONALES del mismo objeto.)
-const PROMPT_DOCS = [
-  PROMPT,
-  '',
-  'ADEMÁS de esas claves, agregá al MISMO objeto JSON estas dos (siempre presentes; null si no corresponde):',
+// (Adaptación de este repo: acá el pedido es UN texto sin salida estructurada. Para que siga siendo UN pedido coherente —y no
+// un agregado que contradiga "exactamente estas claves"— las dos viñetas van ANTES de "Respondé ÚNICAMENTE…" y la lista final
+// de claves las incluye. Se arma a partir del texto de siempre por dos anclas; si alguien cambia el texto y un ancla ya no
+// está, NO se tira al arrancar: no se piden documentos —el pedido de siempre— y queda un aviso en el log, una sola vez.)
+const _DOCS_BULLETS = [
   '- documento_origen: CUIT, CUIL o DNI de quien ENVÍA el dinero (ordenante / pagador), tal cual está impreso. SOLO si figura',
   '  en el bloque del que envía o con un rótulo que deje claro que es suyo. Si no figura, si hay un solo documento y no queda',
-  '  claro de quién es, o si dudás, null.',
+  '  claro de quién es, o si dudás, null (string).',
   '- documento_destino: CUIT, CUIL o DNI de quien RECIBE el dinero (destinatario / beneficiario), con la misma regla; null si',
-  '  no figura. Nunca repitas el mismo documento en los dos campos y nunca pongas el CUIT del banco o de la billetera.',
-  'Es decir, el objeto lleva también: "documento_origen": string|null, "documento_destino": string|null'
+  '  no figura. Nunca repitas el mismo documento en los dos campos y nunca pongas el CUIT del banco o de la billetera',
+  '  (string).'
 ].join('\n');
+const _DOCS_ANCHOR_ASK = '\n\nRespondé ÚNICAMENTE con un objeto JSON válido';
+const _DOCS_ANCHOR_END = ' "banco": string|null, "fecha": string|null}';
+const _DOCS_KEYS_END = ' "banco": string|null, "fecha": string|null,\n "documento_origen": string|null, "documento_destino": string|null}';
+function _buildDocsText(base) {
+  try {
+    if (typeof base !== 'string' || base.includes('documento_')) return null;
+    const i = base.indexOf(_DOCS_ANCHOR_ASK);
+    if (i === -1 || base.indexOf(_DOCS_ANCHOR_ASK, i + 1) !== -1) return null; // el ancla tiene que estar UNA vez
+    if (!base.endsWith(_DOCS_ANCHOR_END)) return null;
+    return base.slice(0, i) + '\n' + _DOCS_BULLETS + base.slice(i, base.length - _DOCS_ANCHOR_END.length) + _DOCS_KEYS_END;
+  } catch (_) { return null; }
+}
+const USER_TEXT_DOCS = _buildDocsText(PROMPT); // null = no se pudo armar ⇒ no se piden documentos
+let _docsWarned = false;
+
+// #242 CBU POR DNI (#265): SOLO con documentos pedidos y cuando la lectura de siempre (`parseJsonLoose`) no pudo: el PRIMER objeto JSON
+// balanceado del texto (respeta strings y escapes). Cubre "dos objetos" y "objeto + una frase", que con el pedido de siempre
+// no pasan. Pedir documentos nunca puede dejar en error un comprobante que sin pedirlos se leía.
+// Si hay varios objetos sueltos, vale el primero que sea la LECTURA (trae `es_comprobante`); los documentos salen solo de ESE
+// objeto (si vinieron en otro aparte, no se toman: ante la duda, sin DNI).
+function _firstJsonObject(text) {
+  if (!text || typeof text !== 'string') return null;
+  let first = null, start = -1, depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (start === -1) { if (ch === '{') { start = i; depth = 1; inStr = false; esc = false; } continue; }
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) {
+      let o = null;
+      try { o = JSON.parse(text.slice(start, i + 1)); } catch (_) { o = null; }
+      start = -1;
+      if (o && typeof o === 'object' && !Array.isArray(o)) {
+        if (Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o;
+        if (!first) first = o;
+      }
+    }
+  }
+  return first;
+}
+
+// #242 CBU POR DNI (#265, corrección de la auditoría): lo que se GUARDA con el comprobante (`rawText`) cuando se pidieron
+// documentos. Nunca el texto crudo ni un "todo menos dos claves": si la IA contesta una lista o envuelve / anida el objeto, los
+// documentos quedan en otro nivel y se guardaban. Lista BLANCA: solo las claves de siempre y solo valores escalares. Una lista,
+// un objeto anidado en cualquier clave, o un valor que repite un documento leído ⇒ no se guarda texto (null).
+const _RAW_KEYS = ['es_comprobante', 'confianza', 'numero_operacion', 'codigo_coelsa', 'monto', 'titular_origen', 'cbu_origen', 'titular_destino', 'cbu_destino', 'banco', 'fecha'];
+function _safeRawText(parsed, docs) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  for (const k of Object.keys(parsed)) { const v = parsed[k]; if (v !== null && typeof v === 'object' && k !== 'documento_origen' && k !== 'documento_destino') return null; }
+  const out = {};
+  for (const k of _RAW_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(parsed, k)) continue;
+    const v = parsed[k];
+    if (v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) out[k] = v;
+  }
+  const text = JSON.stringify(out);
+  const digits = text.replace(/\D/g, '');
+  for (const d of [docs && docs.originDoc, docs && docs.destDoc]) {
+    const dd = String(d == null ? '' : d).replace(/\D/g, '');
+    if (dd.length >= 7 && digits.includes(dd)) return null; // el documento quedó repetido dentro de otro campo
+  }
+  return text;
+}
 
 // #253 Código COELSA: 22 alfanuméricos con letras Y números (un CBU son 22 dígitos sin letras).
 // Cualquier otra cosa → null (no se usa un código dudoso para buscar una transferencia).
@@ -138,7 +206,12 @@ function parseJsonLoose(text) {
  *   { ok:false, error } si no se pudo analizar.
  */
 async function analyzeComprobante(content, opts) {
-  const wantDocs = !!(opts && opts.payerDoc === true); // #242
+  let wantDocs = !!(opts && opts.payerDoc === true); // #242 CBU POR DNI (#265)
+  if (wantDocs && !USER_TEXT_DOCS) {
+    // #242 CBU POR DNI: el texto del pedido cambió y no se pudo armar el pedido con documentos ⇒ el de siempre (sin DNI, la lectura sigue)
+    wantDocs = false;
+    if (!_docsWarned) { _docsWarned = true; logger.warn('[comprobante-ai] #242 CBU POR DNI: no se pudo armar el pedido con documentos (cambió el texto base); se usa el pedido de siempre, sin documentos'); }
+  }
   const apiKey = getApiKey();
   if (!apiKey) return { ok: false, error: 'ANTHROPIC_API_KEY no configurada' };
 
@@ -151,7 +224,7 @@ async function analyzeComprobante(content, opts) {
     max_tokens: 600,
     messages: [{
       role: 'user',
-      content: [imageBlock, { type: 'text', text: wantDocs ? PROMPT_DOCS : PROMPT }]
+      content: [imageBlock, { type: 'text', text: wantDocs ? USER_TEXT_DOCS : PROMPT }]
     }]
   };
 
@@ -169,20 +242,22 @@ async function analyzeComprobante(content, opts) {
     const blocks = resp.data && resp.data.content;
     const textBlock = Array.isArray(blocks) ? blocks.find(b => b && b.type === 'text') : null;
     const raw = textBlock ? textBlock.text : '';
-    const parsed = parseJsonLoose(raw);
+    let parsed = parseJsonLoose(raw);
+    if (!parsed && wantDocs) parsed = _firstJsonObject(raw); // #242 CBU POR DNI: dos objetos / objeto + frase ⇒ la lectura no se pierde
     if (!parsed) {
       logger.warn(`[comprobante-ai] respuesta sin JSON parseable: ${wantDocs ? '(no se registra: puede traer documentos)' : String(raw).slice(0, 200)}`);
-      // #242: si se pidieron documentos, el texto crudo puede traerlos: no se devuelve (no se guarda un documento con la lectura).
+      // #242 CBU POR DNI: si se pidieron documentos, el texto crudo puede traerlos: no se devuelve (no se guarda un documento con la lectura).
       return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: wantDocs ? null : raw };
     }
 
-    // #242: los documentos NO se guardan con la lectura (`rawText` va a la base): se devuelven aparte y se sacan del texto.
+    // #242 CBU POR DNI: los documentos NO se guardan con la lectura (`rawText` va a la base): se devuelven aparte, y lo que se
+    // guarda se arma SOLO con las claves de siempre (`_safeRawText`); nunca el texto crudo.
     let rawOut = raw, docs = null;
     if (wantDocs) {
+      const top = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
       const _doc = (v) => ((typeof v === 'string' || (typeof v === 'number' && Number.isSafeInteger(v))) ? (String(v).trim() || null) : null); // texto o número entero; una lista, un objeto o un booleano no es un dato confiable
-      docs = { originDoc: _doc(parsed.documento_origen), destDoc: _doc(parsed.documento_destino) };
-      const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino;
-      rawOut = JSON.stringify(clean);
+      docs = { originDoc: _doc(top.documento_origen), destDoc: _doc(top.documento_destino) };
+      rawOut = _safeRawText(parsed, docs);
     }
 
     const amountNum = (parsed.monto === null || parsed.monto === undefined)
@@ -214,4 +289,4 @@ async function analyzeComprobante(content, opts) {
   }
 }
 
-module.exports = { _docsRequest: { USER_TEXT_DOCS: PROMPT_DOCS, USER_TEXT: PROMPT }, isEnabled, analyzeComprobante, normCoelsa: _normCoelsa, getModel };
+module.exports = { _docsRequest: { USER_TEXT_DOCS, USER_TEXT: PROMPT }, isEnabled, analyzeComprobante, normCoelsa: _normCoelsa, getModel };

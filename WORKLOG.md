@@ -80,8 +80,8 @@
 
 ### 265. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL (APAGADO de fábrica) — réplica del #242 / #242b / #242c de AUTOREEMBOLSOSjygactivo (commit 37e50bd) — admin-sw v84
 
-**Estado: en la rama `dni-cbu`, SIN commit (réplica hecha por un subagente; falta la revisión del owner / auditor antes de `main`).
-Apagado de fábrica: desplegar no cambia nada. No toca `platformService.js`, los clientes de plataforma ni Sorteos. PWA sin cambios
+**Estado: en la rama `dni-cbu` (commit de resguardo + correcciones de la auditoría #265b en el árbol), EN AUDITORÍA: no va a `main`
+todavía. Apagado de fábrica: desplegar no cambia nada. No toca `platformService.js`, los clientes de plataforma ni Sorteos. PWA sin cambios
 (sigue v143).** En el código las marcas conservan el número del ORIGEN (`#242 CBU POR DNI`), como se hizo con Sorteos (`#271`):
 **ojo, acá "#242" a secas también es el alta por landing** — son cosas distintas.
 
@@ -118,11 +118,28 @@ si o si" y "q no confunda el dni del q envia con el banco titular y lo anote mal
 - **Privacidad:** los 16 campos nuevos de `User` son `select:false` y sin default; DNI enmascarado en logs; ninguna ruta de cliente
   recibe DNI ni modo. Índices parciales `dni_exists_1` / `cbuMode_exists_1`.
 
+**#265b — correcciones de la auditoría independiente de esta réplica (2026-12-06):**
+- **El documento podía quedar guardado en `Comprobante.rawText`** si la IA contestaba una lista (`[{…}]`), envolvía el objeto
+  (`{"comprobante":{…}}`) o lo anidaba: el borrado miraba solo el primer nivel. Ahora, con documentos pedidos, lo guardado sale de
+  `_safeRawText`: SOLO las 11 claves de siempre y SOLO valores escalares (lista blanca); una lista, un objeto anidado en cualquier
+  clave o un valor que repite un documento leído ⇒ `rawText: null`. Nunca el texto crudo. Sin documentos pedidos, igual que `main`.
+- **El pedido con documentos es UN pedido coherente** (`_buildDocsText`): las dos viñetas van ANTES de "Respondé ÚNICAMENTE…" y hay
+  UNA lista final de claves con todas (antes era un "ADEMÁS…" pegado al final, que contradecía "exactamente estas claves" e invitaba
+  a contestar dos objetos). Se arma por dos anclas del `PROMPT`; ancla faltante o repetida ⇒ `USER_TEXT_DOCS = null`, no se piden
+  documentos (pedido de siempre), un `logger.warn` una sola vez, no tira al cargar.
+- **Rescate (`_firstJsonObject`):** solo con documentos pedidos y solo si el parseo de siempre devolvió null, se toma el primer
+  objeto JSON balanceado (respeta strings y escapes) que traiga `es_comprobante`; los documentos, solo de ESE objeto. Regla: pedir
+  documentos nunca deja en error un comprobante que apagado se leía (dos objetos ⇒ antes error ⇒ carga automática perdida).
+  `parseJsonLoose` no se tocó (byte a byte la de `main`).
+- **Test:** dos mutaciones que sobrevivían ahora se notan (`if (!own.autoOk)` → caso `skip:'own_unknown'`; chequeo de rol de
+  `_dniCbuDecorateUsers` → caso por rol + único escritor de `cbuSpecial`), más los casos y mutaciones de los tres puntos de arriba.
+- Los comentarios de los enganches dicen `#242 CBU POR DNI (#265)` (acá "#242" a secas es el alta por landing).
+
 **Qué DIFIERE del origen (y por qué):**
 1. **IA de comprobantes:** acá el pedido es UN solo texto (`PROMPT`) con respuesta en JSON libre (no hay `output_config` / esquema de
-   salida). Con la función activa se manda `PROMPT_DOCS` = `PROMPT` + el pedido de las dos claves extra; sin la función el pedido es
-   byte a byte el de siempre. `_docsRequest` exporta `{ USER_TEXT_DOCS, USER_TEXT }` (sin esquemas). Sin esquema forzado la IA puede
-   omitir las claves: ahí no hay documento ⇒ no se aprende (lado seguro).
+   salida). Con la función activa se manda `USER_TEXT_DOCS` (el `PROMPT` con las dos viñetas y las dos claves intercaladas, ver
+   #265b); sin la función el pedido es byte a byte el de siempre. `_docsRequest` exporta `{ USER_TEXT_DOCS, USER_TEXT }` (sin
+   esquemas). Sin esquema forzado la IA puede omitir las claves: ahí no hay documento ⇒ no se aprende (lado seguro).
 2. **No existe la IA de auditoría de chats** (`_systemFactsForAi` / `_factsCache`): no se enganchó la línea "segunda cuenta" ni el
    reinicio de esa memoria al guardar la config.
 3. **No existe `other_cbu`** (`_comprobanteForeignCbu`) en este repo: un comprobante a un CBU ajeno queda `none` como siempre.
@@ -141,7 +158,7 @@ comandos con un CBU tipeado a mano son texto fijo; cierre diario: lo que entra a
 "otro banco"; base nueva sin movimientos del banco ⇒ cargar "Documentos NUESTROS" al activar. El webhook de Finpro no se probó de
 punta a punta (solo regla + parser).
 
-**Verificación:** `node scripts/test-dni-cbu.js` 299 OK (mismas verificaciones y control de mutación; adaptadas: lista de
+**Verificación:** `node scripts/test-dni-cbu.js` 345 OK (299 antes del #265b) (mismas verificaciones y control de mutación; adaptadas: lista de
 dependencias sin `_factsCache`, 10 lectores de `getConfig('cbu')`, pedido a la IA sin esquema, distintivo, versiones v84 / v143);
 `node scripts/check-tdz.js` OK; sin `function` duplicadas en `server.js` ni `admin.js`; los 20 `scripts/test-*.js` exit 0. E2E local
 con el server real en modo manual (mongod en memoria, IA falsa, todo en 127.0.0.1): llave apagada = 17 salidas idénticas a `main`

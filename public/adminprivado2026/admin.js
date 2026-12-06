@@ -2132,7 +2132,7 @@ async function selectConversation(userId, username) {
     // Reset banner de bloqueo y botones hasta que loadUserInfo confirme el estado
     if (elements.chatBlockedBanner) elements.chatBlockedBanner.style.display = 'none';
     { const _fb = document.getElementById('chatFraudBanner'); if (_fb) { _fb.style.display = 'none'; _fb.innerHTML = ''; } }
-    { const _db = document.getElementById('chatDniCbuBanner'); if (_db) { _db.style.display = 'none'; _db.innerHTML = ''; } } // #242
+    { const _db = document.getElementById('chatDniCbuBanner'); if (_db) { _db.style.display = 'none'; _db.innerHTML = ''; } } // #242 CBU POR DNI (#265)
     // Idem el del bono: si no se limpia, al cambiar de chat el agente vería el bono
     // del cliente ANTERIOR y podría dárselo a quien no le corresponde.
     { const _bb = document.getElementById('chatBonusBanner'); if (_bb) { _bb.style.display = 'none'; _bb.innerHTML = ''; } }
@@ -2989,7 +2989,7 @@ async function loadUserInfo(userId) {
 
         // Alerta de posible multicuenta (fire-and-forget; nunca frena el chat).
         renderFraudBanner(userId);
-        renderDniCbuBanner(userId); // #242: cartel "🏦 CBU ESPECIAL" + DNI (no pide nada con la función apagada)
+        renderDniCbuBanner(userId); // #242 CBU POR DNI (#265): cartel "🏦 CBU ESPECIAL" + DNI (no pide nada con la función apagada)
 
         // Bono del 100% en la próxima carga. Se dibuja con los datos que ya trajo
         // `user`, sin pedir nada extra al servidor.
@@ -3644,7 +3644,7 @@ async function sendCBU() {
             throw new Error(data.error || 'Error al enviar CBU');
         }
         
-        let _cbuSpecial = false; // #242: a este cliente le corresponde el CBU especial
+        let _cbuSpecial = false; // #242 CBU POR DNI (#265): a este cliente le corresponde el CBU especial
         try { const _d = await response.json(); _cbuSpecial = !!(_d && _d.special === true); } catch (_) {}
         showToast(_cbuSpecial ? '🏦 Se envió el CBU ESPECIAL (este cliente transfiere a la cuenta especial)' : 'CBU enviado correctamente', 'success');
         
@@ -6416,7 +6416,7 @@ async function loadFeaturesCard() {
         if (!r.ok) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
         const j = await r.json(); const f = j.features || {}; const labels = j.labels || {};
         applyFeatureNav(f);
-        loadDniCbuCard(); // #242: la tarjeta aparece / desaparece con la llave
+        loadDniCbuCard(); // #242 CBU POR DNI (#265): la tarjeta aparece / desaparece con la llave
         if (!j.canEdit) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
         if (form) form.style.display = ''; if (header) header.style.display = '';
         const list = document.getElementById('featuresList');

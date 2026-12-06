@@ -2252,8 +2252,11 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Comprobantes — orden en `analyzeComprobanteFromMessage`:** `_dniCbuComprobanteDest` (solo configuración) → `Comprobante.create`
   (con `special_cbu` si va a la especial) → `_dniCbuAfterComprobante(...)` SIN await (notas + DNI) → matcheo del banco (salvo especial).
 - **IA de comprobantes (distinto del origen):** acá el pedido es un solo texto con respuesta en JSON libre. `analyzeComprobante(content,
-  { payerDoc:true })` manda `PROMPT_DOCS` (= `PROMPT` + las dos claves `documento_origen` / `documento_destino`) y devuelve `payerDocs`
-  aparte; `rawText` se guarda sin los documentos. Sin `payerDoc` el pedido es byte a byte el de siempre.
+  { payerDoc:true })` manda `USER_TEXT_DOCS` (`_buildDocsText`: el `PROMPT` con las dos viñetas ANTES de "Respondé ÚNICAMENTE…" y una sola
+  lista final de claves; ancla faltante ⇒ `null` ⇒ pedido de siempre + un aviso) y devuelve `payerDocs` aparte. Si el parseo de siempre
+  falla, `_firstJsonObject` rescata el primer objeto con `es_comprobante` (solo con documentos pedidos). Lo que se guarda en `rawText`
+  sale de `_safeRawText`: lista blanca de las 11 claves de siempre, solo escalares; lista / anidado / documento repetido ⇒ `null`;
+  nunca el texto crudo. Sin `payerDoc` todo es byte a byte lo de siempre (`parseJsonLoose` no se toca).
 - **Modo manual (GANAMOS):** la carga automática deja la transferencia `auto_charged` + `chargeSource:'auto'` y una `PlatformTask`
   pendiente; el DNI se aprende en ese momento (la transferencia ya está verificada con el banco y vinculada al comprobante del cliente).
 - **No existe acá:** la IA de auditoría de chats (`_systemFactsForAi`) ni el estado `other_cbu`; no hay nada enganchado ahí.

@@ -22,7 +22,7 @@ const DEFAULTS = Object.freeze({
   legacyNotifs: false, // sistema de notificaciones automáticas anterior (ScheduledNotif + reglas + encuesta)
   landingSignup: false, // #242 alta por landing en modo manual: la cuenta nace local y un agente la crea en GANAMOS
   sorteos: false,      // #264 (réplica #271 de BUFFALOGIROX): sorteos con ranking, tickets y premios (app + panel + motor + aviso semanal)
-  dniCbu: false // #242: 🪪 CBU por DNI — a los clientes con DNI en un rango (o marcados a mano) se les muestra un CBU especial, sin carga automática
+  dniCbu: false // #242 CBU POR DNI (#265): 🪪 CBU por DNI — a los clientes con DNI en un rango (o marcados a mano) se les muestra un CBU especial, sin carga automática
 });
 
 const LABELS = Object.freeze({

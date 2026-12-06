@@ -66,7 +66,7 @@ const {
 // Importar modelos de referidos (usados por el handler de registro inline)
 const ReferralEvent = require('./src/models/ReferralEvent');
 const Campaign = require('./src/models/Campaign');
-const dniCbu = require('./src/services/dniCbu'); // #242: 🪪 CBU por DNI (reglas puras; el bloque está más abajo)
+const dniCbu = require('./src/services/dniCbu'); // #242 CBU POR DNI (#265): 🪪 CBU por DNI (reglas puras; el bloque está más abajo)
 const featureFlags = require('./src/services/featureFlags'); // #235 interruptores de las funciones replicadas de PICA ROJA
 const CampaignClick = require('./src/models/CampaignClick');
 const InfluencerStory = require('./src/models/InfluencerStory');
@@ -2079,7 +2079,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     // Si no hay NINGUNA (ni N° de operación ni hash de imagen) → avisar verificá a mano.
     const hasDedup = !!dedupeKey || !!imageHash;
     const status = dedupeKey ? 'unique' : 'no_key';
-    // #242: ¿va al CBU ESPECIAL (cuenta sin carga automática)? Nace fuera del matcheo (`special_cbu`), así tampoco lo toma
+    // #242 CBU POR DNI (#265): ¿va al CBU ESPECIAL (cuenta sin carga automática)? Nace fuera del matcheo (`special_cbu`), así tampoco lo toma
     // una transferencia que entre justo ahora al banco por el mismo monto. (Solo lee configuración: no demora la carga.)
     const _dcSp = _dcCfg ? await _dniCbuComprobanteDest(_dcCfg, base) : null;
     const _dcSpecial = !!_dcSp;
@@ -2094,7 +2094,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
       await _emitAdminOnlyChatNote(userId, username,
         `🧾 Comprobante recibido (${dataDesc}). ⚠️ No se pudieron extraer datos para chequear duplicado — verificá a mano.`);
     }
-    if (_dcCfg) _dniCbuAfterComprobante(_dcCfg, base, _dcSp, result.payerDocs || null).catch(() => {}); // #242: avisos + DNI, SIN esperar (no demora el matcheo)
+    if (_dcCfg) _dniCbuAfterComprobante(_dcCfg, base, _dcSp, result.payerDocs || null).catch(() => {}); // #242 CBU POR DNI (#265): avisos + DNI, SIN esperar (no demora el matcheo)
     // #184: ¿el TITULAR que envió la plata ya cargó en OTRA cuenta nuestra?
     try {
       const conflict = await _findHolderConflict(userId, result.originHolder);
@@ -2104,7 +2104,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
         logger.warn(`[comprobante] MULTICUENTA titular: ${username} comprobante de "${result.originHolder}" ya usado por ${conflict.username} (${conflict.via})`);
       }
     } catch (_) {}
-    if (_dcSpecial) return; // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API
+    if (_dcSpecial) return; // #242 CBU POR DNI (#265): destino = CBU especial ⇒ no hay nada que matchear en el banco con API
     // Banco automático: si fue al CBU con API, intentar matchear + cargar.
     hgcashMatchFromComprobante({ ...base, status }).catch(() => {});
   } catch (e) {
@@ -3085,7 +3085,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
         assign ? { assignedBy: agentLabel, assignedAt: new Date() } : {}
       )
     });
-    if (!assign) _dniCbuLearnFromMovement(movement.movementId, user.id).catch(() => {}); // #242: DNI del originante. SOLO la carga automática (coincidió con el comprobante de ESTE cliente); una asignada a mano no enseña. Sin await: no demora ni puede hacer fallar la carga.
+    if (!assign) _dniCbuLearnFromMovement(movement.movementId, user.id).catch(() => {}); // #242 CBU POR DNI (#265): DNI del originante. SOLO la carga automática (coincidió con el comprobante de ESTE cliente); una asignada a mano no enseña. Sin await: no demora ni puede hacer fallar la carga.
     if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } });
     else if (_shadowCompId) await Comprobante.updateOne({ id: _shadowCompId }, { $set: { bankMatchStatus: 'manual_charged', matchedMovementId: movement.movementId, autoCharged: true } }).catch(() => {});
     charged = true; // ya acreditó: cualquier error posterior NO debe disparar reintento
@@ -4049,7 +4049,7 @@ async function _finproIngestIncoming(n, source, extra) {
     eventType: ev,
     raw: n.raw || n
   };
-  // #242: marca EXPLÍCITA de que `fromCUIT` salió de Coelsa por el CVU de origen (la pone quien hizo la consulta, solo con
+  // #242 CBU POR DNI (#265): marca EXPLÍCITA de que `fromCUIT` salió de Coelsa por el CVU de origen (la pone quien hizo la consulta, solo con
   // "CBU por DNI" prendido). Lleva el documento adentro: vale únicamente para ESE `fromCUIT`.
   const _dcMark = (n.fromCuitSource === 'coelsa' && doc.fromCUIT) ? dniCbu.coelsaMark(doc.fromCUIT) : null;
   if (_dcMark) doc.fromCUITSource = _dcMark;
@@ -4080,7 +4080,7 @@ async function _finproIngestIncoming(n, source, extra) {
     if (doc.externalId) set.externalId = doc.externalId;
     if (n.accountId) set.accountId = n.accountId;
     const upd = { $addToSet: { processedEvents: ev } };
-    // #242: un segundo aviso que cambia `fromCUIT` se lleva SU marca (o la saca) en la misma escritura: dato y marca nunca
+    // #242 CBU POR DNI (#265): un segundo aviso que cambia `fromCUIT` se lleva SU marca (o la saca) en la misma escritura: dato y marca nunca
     // quedan de avisos distintos. (Sacar una marca que no existe no escribe nada.)
     if (doc.fromCUIT) { if (_dcMark) set.fromCUITSource = _dcMark; else upd.$unset = { fromCUITSource: 1 }; }
     if (Object.keys(set).length) upd.$set = set;
@@ -4526,7 +4526,7 @@ app.post('/api/finpro/webhook', finproWebhookLimiter, async (req, res) => {
           const payer = await finpro.lookupPayerCached({ cvu: n.cbuFrom, ctx: _fpCtx(acct) });
           if (payer.found) {
             fromName = payer.nombre; fromCuit = payer.cuit || null;
-            if (fromCuit && await featureFlags.isOn('dniCbu').catch(() => false)) fromCuitSource = 'coelsa'; // #242: ESTE documento es el del titular del CVU de origen
+            if (fromCuit && await featureFlags.isOn('dniCbu').catch(() => false)) fromCuitSource = 'coelsa'; // #242 CBU POR DNI (#265): ESTE documento es el del titular del CVU de origen
           }
           else logger.info(`[finpro] webhook: no se pudo leer el titular de …${n.cbuFrom.slice(-6)} (${payer.error || '?'}) — el match será por COELSA/monto`);
         } catch (_) {}
@@ -5051,7 +5051,7 @@ app.get('/api/auth/check-username', authLimiter, async (req, res) => {
 app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { userId } = req.body;
-    const _cfu = await _cbuForUser(userId); // #242: el de todos, o el ESPECIAL si a ese cliente le corresponde
+    const _cfu = await _cbuForUser(userId); // #242 CBU POR DNI (#265): el de todos, o el ESPECIAL si a ese cliente le corresponde
     const cbuConfig = _cfu.cbu;
     
     if (!cbuConfig || !cbuConfig.number) {
@@ -5118,7 +5118,7 @@ app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res
       }, 100);
     }
     
-    res.json((_cfu.special && dniCbu.canView(req.user.role)) ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' }); // #242: la marca solo a los roles que ven el cartel
+    res.json((_cfu.special && dniCbu.canView(req.user.role)) ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' }); // #242 CBU POR DNI (#265): la marca solo a los roles que ven el cartel
   } catch (error) {
     console.error('Error enviando CBU:', error);
     res.status(500).json({ error: 'Error enviando CBU' });
@@ -8206,7 +8206,7 @@ app.post('/api/admin/users/:id/reset-password', authMiddleware, adminMiddleware,
 // Ruta GET para obtener CBU activo (para mensaje de bienvenida y panel usuario)
 app.get('/api/config/cbu', authMiddleware, async (req, res) => {
   try {
-    const cbuConfig = (await _cbuForUser(req.user.userId)).cbu; // #242
+    const cbuConfig = (await _cbuForUser(req.user.userId)).cbu; // #242 CBU POR DNI (#265)
     if (!cbuConfig) {
       return res.status(404).json({ error: 'CBU no configurado' });
     }
@@ -8237,7 +8237,7 @@ app.post('/api/cbu/request', authMiddleware, async (req, res) => {
       });
     }
 
-    const cbuConfig = (await _cbuForUser(req.user.userId)).cbu; // #242
+    const cbuConfig = (await _cbuForUser(req.user.userId)).cbu; // #242 CBU POR DNI (#265)
     if (!cbuConfig) {
       return res.status(404).json({ error: 'CBU no configurado' });
     }
@@ -8346,7 +8346,7 @@ app.post('/api/messages/welcome', authMiddleware, async (req, res) => {
     // CBU activo (puede no estar configurado).
     let cbuNumber = 'No disponible';
     try {
-      const cbuConfig = (await _cbuForUser(userId)).cbu; // #242
+      const cbuConfig = (await _cbuForUser(userId)).cbu; // #242 CBU POR DNI (#265)
       if (cbuConfig && cbuConfig.number) cbuNumber = cbuConfig.number;
     } catch (e) { /* sin CBU configurado */ }
 
@@ -23424,7 +23424,7 @@ app.get('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) =>
       .skip((page - 1) * limit)
       .limit(limit)
       .lean();
-    await _dniCbuDecorateUsers(req, users); // #242: distintivo "🏦 CBU ESPECIAL" (solo con la función activa y para roles que lo ven)
+    await _dniCbuDecorateUsers(req, users); // #242 CBU POR DNI (#265): distintivo "🏦 CBU ESPECIAL" (solo con la función activa y para roles que lo ven)
 
     // Nivel VIP resuelto acá (nombre/emoji) para que el panel no duplique la
     // escalera de src/utils/vipLevels.js.
