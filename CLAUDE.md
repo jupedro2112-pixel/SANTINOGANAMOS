@@ -142,7 +142,9 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   publicistas ni a un log en claro (`maskDni`); las notas internas del chat no llevan el DNI (las ve `comunidad`). No renombrar
   `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====` (conservan el número del origen; el "#242" de ESTE repo es el alta
   por landing, otra cosa). El pedido a la IA de comprobantes sin la función tiene que seguir siendo byte a byte el de siempre
-  (`PROMPT`; los documentos solo con `opts.payerDoc`), y con documentos pedidos `rawText` sale SOLO de `_safeRawText` (lista blanca; nunca el texto crudo ni "todo menos dos claves"). Detalle en `docs/ARCHITECTURE.md` → "CBU por DNI". Test: `node scripts/test-dni-cbu.js`.
+  (`PROMPT`; los documentos solo con `opts.payerDoc`), y con documentos pedidos `rawText` sale SOLO de `_safeRawText` (lista blanca; nunca el texto crudo ni "todo menos dos claves"). **#267 (réplica #244):** hasta 3 cuentas especiales con tope diario / mensual que
+  rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas MANUALES marcadas con `_dniCbuDepositAcct`
+  (`metadata.dniCbuAcct`): un flujo nuevo de carga manual tiene que marcarlas. Detalle en `docs/ARCHITECTURE.md` → "CBU por DNI". Test: `node scripts/test-dni-cbu.js`.
 
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al
   `require()`. Por eso hay lazy getters en `src/middlewares/auth.js` y rutas.
