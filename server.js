@@ -11795,12 +11795,12 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // No mueve plata y nunca hace fallar la carga.
       if (_consumeP) {
         try {
-          if (await _consumeP) {
-            const _cm = await BankMovement.findOne({ transactionId: _depTxId }).select('movementId').lean();
-            if (_cm && _cm.movementId) {
-              await Transaction.updateOne({ id: _depTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
-              if (_dcDepAcct) _dniCbuUsageTouch(); // #244: ya no cuenta (quedó vinculada a una transferencia)
-            }
+          // Sin mirar lo que devolvió: puede haber reclamado y fallado en un paso posterior (auditoría 2026-12-15).
+          await _consumeP;
+          const _cm = await BankMovement.findOne({ transactionId: _depTxId }).select('movementId').lean();
+          if (_cm && _cm.movementId) {
+            await Transaction.updateOne({ id: _depTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
+            if (_dcDepAcct) _dniCbuUsageTouch(); // #244: ya no cuenta (quedó vinculada a una transferencia)
           }
         } catch (_) {}
       }

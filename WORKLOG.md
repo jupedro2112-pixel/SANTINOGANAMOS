@@ -100,6 +100,9 @@
 - **Test:** `node scripts/test-dni-cbu.js` (4 chequeos nuevos #162, probados por mutación). Todos los `scripts/test-*.js` OK salvo
   `test-sorteos-server.js` (falla de antes). Para las diferencias viejas: 🏦 Banco → Cierre → Recalcular.
 
+- **Auditoría independiente (2026-12-15):** correcto, sin cambios de plata. Corregido: el vínculo después del create ya no depende de lo que
+  devolvió el reclamo (`if (await _consumeP)`): puede haber reclamado y fallado en un paso posterior; se busca siempre por `transactionId`.
+
 ### 267. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (APAGADO de fábrica, dentro de #265) — réplica #244 de AUTOREEMBOLSOSjygactivo (commit a4fb8c4) — admin-sw v87
 
 **Pedido del owner (2026-12-15, en el origen):** que el CBU especial pueda tener hasta 3 cuentas "como en todos", que roten según lo
