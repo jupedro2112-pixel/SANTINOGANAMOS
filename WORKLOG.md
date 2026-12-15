@@ -80,6 +80,12 @@
 
 ### 266. 🔌 CBU por DNI se prende en 🏛️ Bancos — Configuración (no en COMANDOS) — réplica #245 de AUTOREEMBOLSOSjygactivo (commits 74e376e + cf813a6) — admin-sw v86
 
+> **Auditoría 2026-12-15 (réplica del #225b de AUTOREEMBOLSOSjygactivo):** `featureFlags.set` leía las llaves de la memoria de 30 s
+> (`getAll()`) y grababa el objeto completo: guardar una llave podía devolver a su valor viejo otra cambiada hace segundos en otra
+> instancia, y con la base caída se grababan los valores de fábrica en TODAS. Ahora lee la base directo (`invalidate()` +
+> `Config.get`) y, si no contesta, tira: la ruta responde error y no se guarda nada.
+
+
 **Pedido del owner:** "que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS".
 - La tarjeta **🪪 CBU por DNI** (`dniCbuHeader` / `dniCbuForm`, la versión de UNA cuenta del #265, movida tal cual) pasó de COMANDOS
   a 🏛️ Bancos — Configuración, debajo de "💳 Datos de pago que ve el cliente (CBU)".
