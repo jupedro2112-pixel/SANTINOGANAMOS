@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-06** (última entrada: #265)
+> **Última actualización: 2026-12-15** (última entrada: #266)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -75,6 +75,24 @@
 > invalidarlas.
 
 ---
+
+## Sesión 2026-12-15
+
+### 266. 🔌 CBU por DNI se prende en 🏛️ Bancos — Configuración (no en COMANDOS) — réplica #245 de AUTOREEMBOLSOSjygactivo (commits 74e376e + cf813a6) — admin-sw v86
+
+**Pedido del owner:** "que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS".
+- La tarjeta **🪪 CBU por DNI** (`dniCbuHeader` / `dniCbuForm`, la versión de UNA cuenta del #265, movida tal cual) pasó de COMANDOS
+  a 🏛️ Bancos — Configuración, debajo de "💳 Datos de pago que ve el cliente (CBU)".
+- Bloque nuevo **🔌 Funciones de banco — prender / apagar** (solo admin general, oculto hasta que `loadBankFeatures()` lo muestra) con
+  la llave `dniCbu`. Misma llave (`Config['features']`) y misma ruta (`/api/admin/features`); `featureFlags.BANK_KEYS = ['dniCbu']` y el
+  GET devuelve `bankKeys`. COMANDOS → 🧩 Funciones ya no lista las llaves de banco (ni en "Prendidas") y ya no llama a `loadDniCbuCard()`.
+- Con lo corregido en la auditoría del origen (cf813a6): al guardar se mandan SOLO las llaves que cambiaron respecto de lo dibujado,
+  se redibuja con la respuesta del POST (sin releer: otra instancia puede tener memoria vieja) y solo se recarga la tarjeta cuya llave cambió.
+- `loadBanksConfigSection()` llama a `loadBankFeatures()` (que después llama a `loadDniCbuCard()`). Textos del label y del 404
+  `FEATURE_OFF` apuntan a 🏛️ Bancos — Configuración → 🔌 Funciones de banco.
+- **Adaptación:** acá no hay PEPEPAY (#243 del origen) ni las 3 cuentas del #244: nada de eso se trajo. Regla nueva del owner en CLAUDE.md.
+- Tests: `test-dni-cbu` 393 OK (3 chequeos nuevos #266; el del enganche de la tarjeta ahora mira `loadBankFeatures`; el de la versión del SW
+  acepta v86 o posterior). Falla previa sin relación: `test-sorteos-server` B3 ("pasada automática dentro de los 50 min"), igual en HEAD.
 
 ## Sesión 2026-12-06
 

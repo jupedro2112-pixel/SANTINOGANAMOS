@@ -424,7 +424,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   `node scripts/test-admin-panel-login.js`. Detalle completo de trampas en `docs/ARCHITECTURE.md` §9.
 
 - **Funciones replicadas de PICA ROJA (#235+, 2026-10-26, réplica de CARGASGIROX #208–#211):** TODAS arrancan
-  APAGADAS y se prenden desde COMANDOS → "🧩 Funciones" (`src/services/featureFlags.js`, `Config['features']`). Toda
+  APAGADAS y se prenden desde COMANDOS → "🧩 Funciones" (`src/services/featureFlags.js`, `Config['features']`); las de BANCO (`BANK_KEYS`, hoy `dniCbu`) desde 🏛️ Bancos — Configuración → 🔌 Funciones de banco (#266). Toda
   ruta/cron de Datos IA, Alertas de estafa, Centro de avisos, piloto automático e historias tiene que consultar
   `featureFlags.isOn(...)`; un ítem nuevo del menú del panel lleva `data-feature="x"`. El sistema de notificaciones
   automáticas ANTERIOR (reglas, encuesta, recordatorios #209, `ScheduledNotif`) corre sólo con `legacyNotifs` ON. El
@@ -473,6 +473,10 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
    pushear: avisar primero.
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
+
+- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "que todo lo que sea BANCO, CBU, etc. se
+  active desde BANCOS CONFIGURACION y no desde COMANDOS". Las llaves y tarjetas de funciones de banco van en esa sección, nunca en
+  COMANDOS (llaves: sumar a `featureFlags.BANK_KEYS`, bloque 🔌 Funciones de banco). Hoy: CBU por DNI.
 
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial

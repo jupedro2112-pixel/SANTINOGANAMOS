@@ -2227,6 +2227,10 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 
 - **Llaves:** `featureFlags.dniCbu` + `Config['dniCbu']` (`enabled, desde, hasta, cbu, alias, titular, banco, ownDocs`). `dniCbu.normalizeConfig`
   solo da `active:true` con todo completo y válido. `_dniCbuActive()` devuelve la config activa o `null`.
+- **Dónde se prende (#266, réplica #245 de AUTOREEMBOLSOS, owner):** la llave `dniCbu` y la tarjeta 🪪 viven en 🏛️ Bancos — Configuración
+  (bloque "🔌 Funciones de banco", `loadBankFeatures` / `saveBankFeatures` en admin.js, solo admin general), NO en COMANDOS.
+  `featureFlags.BANK_KEYS` (hoy `['dniCbu']`) dice cuáles son de banco: `GET /api/admin/features` las devuelve en `bankKeys` y COMANDOS las
+  saca de su lista. El guardado manda solo las llaves cambiadas y redibuja con la respuesta del POST.
 - **Archivos:** `src/services/dniCbu.js` (reglas puras), bloque `// ===== #242 CBU POR DNI` de `server.js`, bloque `#242` de `admin.js` (las marcas conservan el número del origen; acá "#242" a secas también es el alta por landing: no confundir).
 - **Decisión:** `_cbuForUser(userId)` → `{ cbu, special, why }`. Sin función activa devuelve `getConfig('cbu')` sin leer al usuario. Con
   función: `dniCbu.decide(user, cfg)` — `cbuMode:'special'` ⇒ especial; `'normal'` ⇒ el de todos; si no, DNI con fuente conocida dentro de
