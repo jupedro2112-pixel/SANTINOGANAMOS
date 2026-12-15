@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15** (última entrada: #266)
+> **Última actualización: 2026-12-15** (última entrada: #268)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -77,6 +77,28 @@
 ---
 
 ## Sesión 2026-12-15
+
+### 268. 🏦 Carga manual — vincular la transferencia DESPUÉS de crear la carga (réplica del #162 de AUTOREEMBOLSOSjygactivo)
+- **Causa:** en `POST /api/admin/deposit`, si el agente NO eligió movimiento, `hgcashConsumeOnManualDeposit(...)` corría sin
+  esperar ANTES del `Transaction.create` (cientos de líneas antes). Marcaba el `BankMovement` como `manual_charged` con
+  `transactionId` y hacía `Transaction.updateOne({id}, metadata.movementId)`, que no encontraba la carga (todavía no existía).
+- **Efecto:** la carga quedaba sin `metadata.movementId`; el movimiento ya tenía `transactionId`, así que el cierre diario
+  (`consumedUnlinked` exige `transactionId:null`) no podía revincularla → "carga_sin_transferencia" falsa todos los días. Y el
+  CBU por DNI (#244/#267) contaba esa carga en el tope de la cuenta especial (filtra por `metadata.movementId: null`).
+- **Fix (sin tocar ningún movimiento de plata):** (1) el consumo se sigue LANZANDO donde estaba (misma condición `!_bankClaimed`,
+  mismos argumentos y mismo id): así reclama la transferencia apenas se acreditó la carga, como siempre. Diferencia con el origen
+  (que movió la llamada entera después del create): moverla abría una ventana de segundos (mensajes, lectura de saldo) con la
+  transferencia todavía `pending` y sin Transaction de la carga manual, en la que una auto-carga podía tomar la misma transferencia
+  (las guardas de "carga manual sin vínculo" no la ven si la Transaction no existe). La promesa queda en `_consumeP` y DESPUÉS del
+  `Transaction.create` (tras el enganche `_dniCbuUsageTouch()`) se espera con `await` dentro de `try`; si vinculó, se lee el
+  movimiento con `transactionId` = id de la carga y se persiste `metadata.movementId` (solo si estaba vacío). Si la carga quedó
+  marcada para el CBU por DNI se vuelve a invalidar la memoria de lo cargado (deja de contar). Nada entre la posición de la llamada
+  y el create dependía del vínculo del lado de la carga (mensajes, bonos, PromoBonus, `_dniCbuDepositAcct`, que ya recibe `null`).
+  (2) El cierre (`bankCloseService.js`) reconoce el vínculo desde el lado del movimiento (`BankMovement.transactionId` = id de la
+  carga) y persiste `metadata.movementId` (`linkedByClose`): los cierres ya marcados se limpian al recalcular. La parte (3) del #162
+  (reintento automático) NO se porta.
+- **Test:** `node scripts/test-dni-cbu.js` (4 chequeos nuevos #162, probados por mutación). Todos los `scripts/test-*.js` OK salvo
+  `test-sorteos-server.js` (falla de antes). Para las diferencias viejas: 🏦 Banco → Cierre → Recalcular.
 
 ### 267. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (APAGADO de fábrica, dentro de #265) — réplica #244 de AUTOREEMBOLSOSjygactivo (commit a4fb8c4) — admin-sw v87
 

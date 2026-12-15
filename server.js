@@ -11460,6 +11460,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // hgcash: vincular la carga MANUAL con su transferencia. #183: si el agente la
       // eligió en el modal, se marca ESA (manual_charged + transactionId); si no,
       // se busca por monto/titular (legacy) → no se auto-carga después.
+      let _consumeP = null; // réplica #162: consumo por monto / titular en curso (se espera después del Transaction.create)
       if (_bankClaimed) {
         try {
           await BankMovement.updateOne({ movementId: _bankMovementId }, { $set: {
@@ -11474,7 +11475,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         } catch (linkErr) { logger.warn(`[bank] no se pudo vincular la carga manual al movimiento ${_bankMovementId}: ${linkErr.message}`); }
         _emitHgcashUpdate('cargado', _bankMovementId);
       } else {
-        hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depTxId).catch(() => {});
+        // (réplica #162 de AUTOREEMBOLSOSjygactivo) Se LANZA acá, como siempre: reclama la transferencia apenas se acreditó la
+        // carga (ninguna auto-carga la toma en el medio). Se ESPERA después del Transaction.create, donde se persiste el vínculo
+        // del lado de la carga: su updateOne interno corre antes de que la Transaction exista y no encontraba nada.
+        _consumeP = hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depTxId).catch(() => false);
       }
 
       // ROI de las estrategias: si el depósito incluyó bono, marcamos el
@@ -11785,6 +11789,21 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         timestamp: new Date()
       });
       if (_dcDepAcct) _dniCbuUsageTouch(); // #244: la próxima decisión relee lo cargado (ya con esta carga)
+      // (réplica #162 de AUTOREEMBOLSOSjygactivo) Si el agente NO eligió movimiento: esperar el consumo por monto / titular y,
+      // si vinculó una transferencia (movimiento.transactionId = esta carga), dejar el vínculo también del lado de la carga
+      // (metadata.movementId). Sin esto el cierre diario la marcaba "carga sin transferencia" y el CBU por DNI (#244) la contaba.
+      // No mueve plata y nunca hace fallar la carga.
+      if (_consumeP) {
+        try {
+          if (await _consumeP) {
+            const _cm = await BankMovement.findOne({ transactionId: _depTxId }).select('movementId').lean();
+            if (_cm && _cm.movementId) {
+              await Transaction.updateOne({ id: _depTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
+              if (_dcDepAcct) _dniCbuUsageTouch(); // #244: ya no cuenta (quedó vinculada a una transferencia)
+            }
+          }
+        } catch (_) {}
+      }
 
       // Registrar bonificación como transacción separada solo si fue acreditada correctamente en JUGAYGANA
       if (parseFloat(bonus) > 0 && bonusJgResult?.success) {

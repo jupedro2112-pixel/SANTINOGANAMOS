@@ -1233,7 +1233,9 @@ pendientes. Ahora los 3 registros guardan `originUrl` (= el `landingUrl` del alt
   viceversa). El bonus va como segunda llamada (`vip-depbonus-<txId>`); el mensaje al
   cliente refleja el resultado REAL y si el bonus falla → alerta adminOnly.
   Consume PromoBonus vigente y movimiento hgcash
-  pendiente del mismo monto (`hgcashConsumeOnManualDeposit`). Mensajes `/sys_deposit*`,
+  pendiente del mismo monto (`hgcashConsumeOnManualDeposit`; #268: se lanza apenas se acredita —
+  reclama la transferencia — y se espera DESPUÉS del `Transaction.create`, donde se persiste
+  `metadata.movementId` leyendo el movimiento con `transactionId` = id de la carga). Mensajes `/sys_deposit*`,
   `/sys_reminder`, `/sys_install_app`, `/sys_recover_100`.
 - **AUTO-CARGA hgcash** (`POST /api/hgcash/webhook`, firma HMAC sobre rawBody,
   fail-closed en prod): guarda BankMovement → matching contra Comprobantes por
@@ -1825,7 +1827,9 @@ El backfill de `usernameLower` corre en CADA arranque (idempotente) y setea
 - **Vínculos banco↔carga (#183):** una transferencia = UNA acreditación. Cualquier flujo
   nuevo que acredite plata que entró por hgcash tiene que dejar `BankMovement.transactionId`
   + `chargeSource` y `Transaction.metadata.movementId` (o `origin:'otro_banco'`), o el cierre
-  diario lo marca como diferencia. La carga asignada SIEMPRE va por `hgcashAutoCarga({assign})`
+  diario lo marca como diferencia (#268: el cierre también reconoce el vínculo desde el lado del
+  movimiento — `BankMovement.transactionId` = id de la carga — y persiste `metadata.movementId`).
+  La carga asignada SIEMPRE va por `hgcashAutoCarga({assign})`
   (nunca un `depositToUser` suelto: perdería el candado por coelsa y la reference `vip-hg-*`).
   `_emitHgcashUpdate(kind, movementId)` con movementId para que la bandeja se actualice en vivo.
   Nombres de modelos/endpoints/funciones del panel = los del gemelo AUTOREEMBOLSOS (#155):
