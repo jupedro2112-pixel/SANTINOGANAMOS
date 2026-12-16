@@ -6021,8 +6021,16 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
         }
         return res.status(400).json({ error: 'No se pudo crear el usuario en la plataforma: ' + (jgResult.error || 'Error desconocido') });
       }
+      // #271 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que YA existe en la plataforma.
+      // El registro no prueba su clave: vincularlo era quedarse con la cuenta y el saldo de alguien que todavía no entró a
+      // la app. Ese jugador entra por el login (que valida su clave) o lo da de alta un agente desde el panel. En modo
+      // MANUAL (GANAMOS sin API) el adaptador siempre contesta alreadyExists (no hay cuenta que leer): ahí no aplica.
+      if (jgResult.alreadyExists && !PLATFORM_MANUAL) {
+        logger.warn(`[Register] ${username} ya existe en la plataforma y no está en la base: registro rechazado (no se vincula sin su clave)`);
+        return res.status(400).json({ error: 'Ese nombre de usuario ya está en uso. Elegí otro.' });
+      }
       
-      logger.info(`User created/linked in JUGAYGANA: ${username}`);
+      logger.info(`User created in JUGAYGANA: ${username}`);
     } catch (jgError) {
       logger.error(`Error creating user in JUGAYGANA: ${jgError.message}`);
       return res.status(400).json({ error: 'Error al crear usuario en la plataforma. Intenta con otro nombre de usuario.' });
@@ -6261,6 +6269,8 @@ app.post('/api/auth/register-quick', authLimiter, registerIpLimiter, async (req,
         }
         return res.status(400).json({ error: 'No se pudo crear el usuario en la plataforma: ' + (jgResult.error || 'Error desconocido') });
       }
+      // #271 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que ya existe (ruta cerrada con 410; por si se reabre).
+      if (jgResult.alreadyExists && !PLATFORM_MANUAL) return res.status(400).json({ error: 'Ese nombre de usuario ya está en uso. Elegí otro.' });
     } catch (jgError) {
       logger.error(`[register-quick] Error JUGAYGANA: ${jgError.message}`);
       return res.status(400).json({ error: 'Error al crear usuario en la plataforma. Intenta con otro nombre de usuario.' });
@@ -6534,6 +6544,13 @@ app.post('/api/landing/signup', landingIpLimiter, async (req, res) => {
       if (!result.success) {
         console.error(`[landing-signup] alta 1girox (master) falló para ${username}: ${result.error}`);
         return res.status(502).json({ error: 'No pudimos crear tu cuenta en este momento. Probá de nuevo en unos minutos.' });
+      }
+      // #271 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que ya existe (no se prueba su clave).
+      // El usuario lleva un sufijo al azar: otro intento sale con otro nombre. En modo MANUAL el adaptador siempre dice
+      // alreadyExists (no hay cuenta que leer) y se conserva lo de antes.
+      if (result.alreadyExists && !PLATFORM_MANUAL) {
+        console.error(`[landing-signup] ${username} ya existe en la plataforma (master): no se vincula`);
+        return res.status(409).json({ error: 'No pudimos crear tu cuenta con ese nombre. Probá de nuevo.' });
       }
       if (result.alreadyExists) syncStatus = 'linked';
     }

@@ -1195,6 +1195,17 @@ pendientes. Ahora los 3 registros guardan `originUrl` (= el `landingUrl` del alt
   PRIMERO (`girox.syncUserToPlatform`); guarda atribución, fbc/fbp, registrationIp.
   Crea ChatStatus solo el flujo público (los usuarios creados por admin/publisher NO —
   evita chats vacíos).
+- **Alta pública = nunca vincular (#271, réplica #279c de BUFFALOGIROX):** si la
+  plataforma dice que el username YA existe (`alreadyExists`), `register` y
+  `register-quick` (cerrado con 410) rebotan con 400 "Ese nombre de usuario ya está en
+  uso. Elegí otro." y `landing/signup` (sufijo al azar) con 409 "No pudimos crear tu
+  cuenta con ese nombre. Probá de nuevo.", ANTES de crear User/ChatStatus/ReferralEvent:
+  el alta pública no prueba la clave del jugador y vincularlo era robarle la cuenta y el
+  saldo. Ese jugador entra por el login (valida su clave con `validateCredentials`) o
+  lo da de alta un agente. Excepción: modo MANUAL (el adaptador de GANAMOS siempre
+  contesta `alreadyExists`, no hay cuenta que leer) — se conserva lo de antes. En
+  mijoker ya rebotaba por `selfSignup:true`. No cambia: login, altas del panel /
+  publicista, auto-reparación del SSO. Test: `node scripts/test-signup-no-link.js`.
 - **Login**: `POST /api/auth/login` (~L3361). `findUserByUsernameCI` con
   `critical:true` (fallback regex SIEMPRE disponible — nadie queda afuera). Si no existe
   local pero SÍ en 1girox, se crea la cuenta local al vuelo (cubre jugadores que nunca

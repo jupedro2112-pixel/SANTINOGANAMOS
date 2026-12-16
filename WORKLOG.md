@@ -78,6 +78,26 @@
 
 ## Sesión 2026-12-16
 
+### 271. 🔒 Alta pública = nunca vincular un jugador que ya existe en la plataforma (réplica #279c de BUFFALOGIROX, commits fa32b86 + 5407782)
+
+**Bug (robo de cuenta, plata real):** en `PLATFORM_MODE=girox`, `girox.syncUserToPlatform` devuelve `success:true, alreadyExists:true`
+cuando el username ya existe en 1girox y nuestra key lo ve. `/api/auth/register` (y `register-quick`, hoy cerrado con 410) y
+`/api/landing/signup` (rama master, sin key de publicista) lo tomaban como "vinculado" y creaban la cuenta local con la clave de quien
+se registraba, sin probar la del jugador real: cualquiera con un SMS propio se quedaba con la cuenta y el saldo de un jugador que nunca
+usó la app.
+
+**Fix:** en esas tres rutas, `alreadyExists && !PLATFORM_MANUAL` ⇒ 400 "Ese nombre de usuario ya está en uso. Elegí otro." (landing:
+409 "No pudimos crear tu cuenta con ese nombre. Probá de nuevo.", el nombre lleva sufijo al azar), ANTES de crear User / ChatStatus /
+ReferralEvent. Modo MANUAL queda igual (el adaptador de GANAMOS siempre contesta `alreadyExists` porque no hay cuenta que leer: rechazarlo
+rompería el alta pública con `PUBLIC_REGISTER_ENABLED=1`). mijoker ya rebotaba (`selfSignup:true` ⇒ `username_taken`). La rama de la
+landing con key de publicista ya devolvía 502 (`createUserAsPublisher` da `success:false` si existe).
+
+**Sin tocar:** login (valida la clave con `validateCredentials` antes de crear la cuenta local), `POST /api/users`, `POST /api/admin/users`,
+alta del publisher-admin, auto-reparación del SSO (`platformSessionHandler`), clientes de plataforma.
+
+**Test nuevo:** `node scripts/test-signup-no-link.js` (texto sobre server.js: rechazo antes de User.create/ChatStatus/ReferralEvent/'linked'
+en las tres rutas; login sigue validando antes de crear). Falla con el server.js anterior.
+
 ### 270. 💸 Reembolsos — pantalla con la última lectura buena (no $0) y cobro con UN intento < 60 s (réplica #278 de BUFFALOGIROX, commits bd1974e + 04bbc49 + c679951)
 
 **Problema (visto en BUFFALOGIROX):** la pantalla `/api/refunds/status` pide diario + semanal + mes anterior en cada apertura; para los

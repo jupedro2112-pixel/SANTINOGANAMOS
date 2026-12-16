@@ -130,6 +130,10 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 ## Cosas que NO hay que romper (gotchas)
 
+- **Alta pública = nunca vincular (#271, réplica #279c de BUFFALOGIROX):** `/api/auth/register`, `register-quick` y `/api/landing/signup`
+  rechazan un username que la plataforma dice que YA existe (`alreadyExists`) antes de crear nada local (no prueban la clave del jugador:
+  vincular = robarle la cuenta). Solo el login (que valida la clave) o el panel vinculan. Excepción: modo MANUAL (el adaptador siempre dice
+  `alreadyExists`). Un alta pública nueva hace lo mismo. Test: `node scripts/test-signup-no-link.js`.
 - **CBU por DNI (#265, réplica #242 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `dniCbu` + `Config['dniCbu']`):** todo lugar NUEVO que le muestre o le valide el CBU
   a un cliente pasa por la función central `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo). El especial vive solo en
   `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN carga automática).
