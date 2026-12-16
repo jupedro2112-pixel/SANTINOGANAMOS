@@ -134,6 +134,13 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   rechazan un username que la plataforma dice que YA existe (`alreadyExists`) antes de crear nada local (no prueban la clave del jugador:
   vincular = robarle la cuenta). Solo el login (que valida la clave) o el panel vinculan. Excepción: modo MANUAL (el adaptador siempre dice
   `alreadyExists`). Un alta pública nueva hace lo mismo. Test: `node scripts/test-signup-no-link.js`.
+- **Registro compartido entre apps (#272, réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `sharedLedger` + `Config['sharedLedger'].mode`
+  `warn`|`block`):** todo camino NUEVO que acredite una transferencia del banco llama a `_sharedClaim` justo antes de `girox.depositToUser` y suelta
+  (`_sharedRelease`) SOLO si la carga seguro no salió (`_sharedNotSent(result)` o todavía no se llamó a la plataforma); dudoso ⇒ queda tomada. Decide
+  solo ENTRE apps: no reemplaza a `claiming` ni a `HgcashCharge`. `src/services/sharedLedger.js` es el protocolo común: idéntico en todas las apps, no
+  tocarlo en una sola; tampoco `_normName` / `_bankFromKey` ni el armado de `movementId` (cambian las claves). `BANK_SHARED_URI` va en los secrets, nunca
+  en el repo, el panel ni un log. No renombrar `// ===== #251 REGISTRO COMPARTIDO` / su `fin` (número del origen). Detalle en
+  `docs/ARCHITECTURE.md` → "Registro compartido". Test: `node scripts/test-shared-ledger.js`.
 - **CBU por DNI (#265, réplica #242 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `dniCbu` + `Config['dniCbu']`):** todo lugar NUEVO que le muestre o le valide el CBU
   a un cliente pasa por la función central `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo). El especial vive solo en
   `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN carga automática).
@@ -430,7 +437,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   `node scripts/test-admin-panel-login.js`. Detalle completo de trampas en `docs/ARCHITECTURE.md` §9.
 
 - **Funciones replicadas de PICA ROJA (#235+, 2026-10-26, réplica de CARGASGIROX #208–#211):** TODAS arrancan
-  APAGADAS y se prenden desde COMANDOS → "🧩 Funciones" (`src/services/featureFlags.js`, `Config['features']`); las de BANCO (`BANK_KEYS`, hoy `dniCbu`) desde 🏛️ Bancos — Configuración → 🔌 Funciones de banco (#266). Toda
+  APAGADAS y se prenden desde COMANDOS → "🧩 Funciones" (`src/services/featureFlags.js`, `Config['features']`); las de BANCO (`BANK_KEYS`, hoy `dniCbu` y `sharedLedger`) desde 🏛️ Bancos — Configuración → 🔌 Funciones de banco (#266). Toda
   ruta/cron de Datos IA, Alertas de estafa, Centro de avisos, piloto automático e historias tiene que consultar
   `featureFlags.isOn(...)`; un ítem nuevo del menú del panel lleva `data-feature="x"`. El sistema de notificaciones
   automáticas ANTERIOR (reglas, encuesta, recordatorios #209, `ScheduledNotif`) corre sólo con `legacyNotifs` ON. El
@@ -482,7 +489,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 - **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "que todo lo que sea BANCO, CBU, etc. se
   active desde BANCOS CONFIGURACION y no desde COMANDOS". Las llaves y tarjetas de funciones de banco van en esa sección, nunca en
-  COMANDOS (llaves: sumar a `featureFlags.BANK_KEYS`, bloque 🔌 Funciones de banco). Hoy: CBU por DNI.
+  COMANDOS (llaves: sumar a `featureFlags.BANK_KEYS`, bloque 🔌 Funciones de banco). Hoy: CBU por DNI y el registro compartido (#272).
 
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial

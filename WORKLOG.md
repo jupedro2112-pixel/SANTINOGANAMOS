@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (última entrada: #270)
+> **Última actualización: 2026-12-16** (última entrada: #272)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -77,6 +77,29 @@
 ---
 
 ## Sesión 2026-12-16
+
+### 272. 🔗 Registro compartido de transferencias entre apps (APAGADO de fábrica) — réplica #251 / #251b / #251c de AUTOREEMBOLSOSjygactivo (18dc8af) — admin-sw v88
+
+Pedido del owner: las apps comparten banco y ninguna sabía si una transferencia ya se había cargado en otra. Todas anotan en una base de
+Mongo chica y aparte (`BANK_SHARED_URI` en los secrets; nombre de la app = `BANK_SHARED_APP` o el dominio de `PUBLIC_BASE_URL`) antes de
+acreditar. Llave `sharedLedger` en 🏛️ Bancos — Configuración. Modo `warn` (de fábrica: carga igual y avisa) o `block` (frena). Apagado no
+cambia nada. `src/services/sharedLedger.js` es copia byte a byte del origen (es el protocolo común: no tocarlo acá).
+
+- **Reclaman antes de la plataforma:** `hgcashAutoCarga` (automática hgcash y Finpro, reintentos, asignada desde la bandeja) y la carga manual
+  (`POST /api/admin/deposit`: la transferencia elegida, o la que la carga iba a consumir: `_hgManualCandidate`, sacada del consumo sin cambiar el
+  criterio). Un ciclo por minuto anota lo cargado por cualquier otro camino (p. ej. "vincular").
+- **Propio de este repo:** la plataforma no marca resultados dudosos ⇒ `_sharedNotSent(result)` suelta SOLO con rechazo 4xx o falla antes de
+  enviar; timeout, 5xx, 429, cola local llena, `unknown_outcome`, `in_progress`, `task_write_failed` o una excepción ⇒ el reclamo queda (el
+  reintento de acá, con la misma reference, lo vuelve a conseguir). La llave y el modo se leen directo de la base en forma estricta (acá
+  `featureFlags` da "apagado" con la base caída). El ciclo mira también `shadow_matched` y las acreditadas sin `chargedAt` (#263b), y no cierra
+  sola una transferencia con un intento de carga propio.
+- **Límites:** en modo manual una tarea RECHAZADA por el agente sigue figurando cargada (acá y en la base común): otra app que frena no la carga.
+  En modo sombra, una carga a mano SIN elegir la transferencia no la reclama (el consumo nunca miró `shadow_matched`): se apoya en el COELSA /
+  titular del comprobante. No ve fichas cargadas directo en el panel de la plataforma. Finpro sin COELSA y con otro id en cada app no se detecta.
+- **No se replicó:** carga sin comprobante (#252), #253, PEPEPAY, #246b/c, #250.
+- **Test:** `node scripts/test-shared-ledger.js` (dos apps simuladas con el código real + compatibilidad de claves y hash con el origen).
+- **Pendiente:** cargar `BANK_SHARED_URI` en los secrets, prender en modo aviso y mirar antes de frenar. `test-sorteos-server.js` ya fallaba antes
+  de este cambio (línea 131, "pasada automática dentro de los 50 min").
 
 ### 271. 🔒 Alta pública = nunca vincular un jugador que ya existe en la plataforma (réplica #279c de BUFFALOGIROX, commits fa32b86 + 5407782)
 

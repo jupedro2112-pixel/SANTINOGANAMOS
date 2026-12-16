@@ -347,7 +347,8 @@ como **propiedad del entorno de Elastic Beanstalk**, no en SSM.
   adapter de Socket.IO usa el canal `socket.io:<dominio>` (#219; el pub/sub de Redis NO se
   separa por número de base), así que se puede compartir el servidor con otro proyecto;
   igual conviene otra base lógica para las claves de rate-limit y locks; `ADMIN_HOST` (panel servido sólo en ese host); `SMS_MASIVO_PASSWORD`
-  (sección SMS masivo); `META_PIXEL_ID` + `META_CAPI_ACCESS_TOKEN` (+ `META_TEST_EVENT_CODE`
+  (sección SMS masivo); `BANK_SHARED_URI` (base común del registro compartido entre apps, #272; `BANK_SHARED_APP` opcional = nombre de la app, por default el
+  dominio de `PUBLIC_BASE_URL`, distinto en cada app); `META_PIXEL_ID` + `META_CAPI_ACCESS_TOKEN` (+ `META_TEST_EVENT_CODE`
   y las `_2`); `FBADS_WEBHOOK_URL` + `FBADS_WEBHOOK_TOKEN`; `BRAND_NAME`;
   `LANDING_SIGNUP_DISABLED`. SMS (OTP por SNS): en EB usa el rol de la instancia —
   `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` sólo fuera de AWS; `AWS_SNS_REGION` opcional.
@@ -2247,7 +2248,7 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   solo da `active:true` con todo completo y válido. `_dniCbuActive()` devuelve la config activa o `null`.
 - **Dónde se prende (#266, réplica #245 de AUTOREEMBOLSOS, owner):** la llave `dniCbu` y la tarjeta 🪪 viven en 🏛️ Bancos — Configuración
   (bloque "🔌 Funciones de banco", `loadBankFeatures` / `saveBankFeatures` en admin.js, solo admin general), NO en COMANDOS.
-  `featureFlags.BANK_KEYS` (hoy `['dniCbu']`) dice cuáles son de banco: `GET /api/admin/features` las devuelve en `bankKeys` y COMANDOS las
+  `featureFlags.BANK_KEYS` (hoy `['dniCbu', 'sharedLedger']`) dice cuáles son de banco: `GET /api/admin/features` las devuelve en `bankKeys` y COMANDOS las
   saca de su lista. El guardado manda solo las llaves cambiadas y redibuja con la respuesta del POST.
 - **Archivos:** `src/services/dniCbu.js` (reglas puras), bloque `// ===== #242 CBU POR DNI` de `server.js`, bloque `#242` de `admin.js` (las marcas conservan el número del origen; acá "#242" a secas también es el alta por landing: no confundir).
 - **Decisión:** `_cbuForUser(userId)` → `{ cbu, special, why }`. Sin función activa devuelve `getConfig('cbu')` sin leer al usuario. Con
@@ -2323,3 +2324,27 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   `_dniCbuDepositAcct` (si no, esa plata no cuenta para el tope y la rotación se queda corta). La marca solo sirve SIN
   `metadata.movementId`. La clave de cuenta es la fila del panel: no reordenar las filas en el código.
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).
+
+## Registro compartido entre apps (#272, réplica #251 de AUTOREEMBOLSOSjygactivo) — APAGADO de fábrica
+
+`src/services/sharedLedger.js` (acceso a la base común, idéntico en todas las apps; ninguna función tira, contesta `{unavailable}`) + bloque
+`// ===== #251 REGISTRO COMPARTIDO` … `fin` de `server.js`. Segunda conexión de mongoose, perezosa, `BANK_SHARED_URI`.
+
+- **Colecciones de la base común:** `transfers` (`_id` = clave; `app`, `state` `claimed` → `charged`, `token`; TTL 180 d), `receipts`, `unlinked`
+  (cargas a mano sin transferencia, 3 d), `people`, `apps` (latido), `events`. Titulares, CUIT y CBU van como sha256; los usuarios, en claro.
+- **Claves:** `c:<COELSA>` y `m:<banco>:<movementId>` (hgcash: id del aviso; Finpro: `fp:…`). Se reclaman todas o ninguna.
+- **Reclamo (`_sharedClaim`)** pegado a `girox.depositToUser` en `hgcashAutoCarga` (automática / Finpro / asignada) y en la carga manual. Frenada: si la
+  otra app ya la CARGÓ ⇒ `duplicate` + `sharedTakenBy`; si solo la tiene tomada o la base no contesta ⇒ `needs_review` (la asignación se puede forzar solo
+  en este último caso). Los retiros, devoluciones, regalos y `/api/movements/deposit` no son transferencias del banco: no reclaman.
+- **Soltar (`_sharedRelease`)** solo con `_sharedNotSent(result)` (4xx salvo 408/409/425/429, monto inválido, sin configurar, `op_write_failed`) o si no se
+  llegó a llamar a la plataforma. Lo demás queda tomado aunque acá se reintente: la misma app vuelve a conseguir su propio reclamo.
+- **Carga manual sin transferencia elegida:** `_hgManualCandidate` (solo lee; la misma búsqueda del consumo) dice cuál reclamar; se consume esa misma
+  (`opts.target`). Tomada por otra app ⇒ 409 `SHARED_TAKEN`, se confirma con `sharedForce` y queda excluida del consumo (`excludeId`). Sin candidata y en
+  `block` se miran los comprobantes (COELSA, o titular + monto en 24 h). Una elegida por el cajero no se puede forzar. Base caída ⇒ carga con nota.
+- **Modo (`_sharedMode`)**: lee `features` y `sharedledger` directo de la base, sin memoria; si falla vale el último conocido.
+- **`_sharedSyncTick` (1 min):** anota lo cargado en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat + Telegram);
+  marca lo abierto que cargó otra app (en `block` pasa a `duplicate`, salvo con un intento propio: `chargeAttempts` o reclamo pisado) y lee el historial de
+  titulares (`Config['sharedledgerpeople']`, se relee al volver a prender la llave).
+- **Modo manual GANAMOS:** la `PlatformTask` creada cuenta como cargada. Si el agente la RECHAZA, acá y en la base común sigue figurando cargada.
+- **Panel:** tarjeta 🔗 en 🏛️ Bancos (solo admin general; `/api/admin/shared-ledger*`), estado en la bandeja y "🔓 Soltar" (más de 30 min, nunca algo ya cargado).
+- Test: `node scripts/test-shared-ledger.js`.
