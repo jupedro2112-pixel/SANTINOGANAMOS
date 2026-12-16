@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (última entrada: #269)
+> **Última actualización: 2026-12-16** (última entrada: #270)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -77,6 +77,22 @@
 ---
 
 ## Sesión 2026-12-16
+
+### 270. 💸 Reembolsos — pantalla con la última lectura buena (no $0) y cobro con UN intento < 60 s (réplica #278 de BUFFALOGIROX, commits bd1974e + 04bbc49 + c679951)
+
+**Problema (visto en BUFFALOGIROX):** la pantalla `/api/refunds/status` pide diario + semanal + mes anterior en cada apertura; para los
+jugadores grandes el mes entero tarda más de 20 s ⇒ el perfil mostraba $0. Y el reclamo (lee con `fresh`) podía fallar una y otra vez o,
+con reintentos, pasar el corte de 60 s de nginx (el cliente veía "error" y la plata entraba igual; sin pago doble).
+**Arreglo (solo el camino PLATFORM_MODE=girox; manual / mijoker ignoran las opciones nuevas: su `getPlayerStats` no tiene stats):**
+- `giroxService.getPlayerStats(..., { staleOk:true })` (solo la PANTALLA): con una lectura buena guardada (`_statsLastGood`, sin
+  vencimiento, tope 20.000 claves) contesta AL INSTANTE; si tiene más de 10 min se refresca de fondo (50 s, un intento, 3 min de espera
+  tras un fallo). Sin lectura guardada: UNA lectura larga de fondo por clave (`_statsLongReads`, 50 s); la pantalla espera ~18 s y si no
+  llegó contesta `code:'pending'` (la ruta lo trata como $0 momentáneo, como antes) y el valor queda guardado para la próxima apertura.
+- Reclamos diario / semanal / mensual: `{ fresh:true, retryable:false, timeoutMs:_REFUND_CLAIM_STATS_TIMEOUT_MS, maxQueueWaitMs:5000 }`
+  (env `REFUND_CLAIM_STATS_TIMEOUT_MS`, 35 s, rango 5–40 s; `maxQueueWaitMs` nuevo en `_request` → `_acquireSlot`). **Una lectura vieja
+  NUNCA llega a un pago:** con `fresh` se ignora `staleOk` y ningún reclamo lo pasa. No subir el tope sin subir antes el corte de nginx / ALB.
+- Límite: la lectura buena vive en memoria de cada instancia (se pierde al desplegar).
+- Test: `node scripts/test-refund-slow.js` (12 OK).
 
 ### 269. 👑 Niveles VIP — lectura PARCIAL del batch de stats (réplica #277 de BUFFALOGIROX, commits b63b6f4 + c743b03)
 
