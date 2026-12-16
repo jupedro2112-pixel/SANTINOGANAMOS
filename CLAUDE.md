@@ -136,7 +136,9 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   `alreadyExists`). Un alta pública nueva hace lo mismo. Test: `node scripts/test-signup-no-link.js`.
 - **Registro compartido entre apps (#272, réplica #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `sharedLedger` + `Config['sharedLedger'].mode`
   `warn`|`block`):** todo camino NUEVO que acredite una transferencia del banco llama a `_sharedClaim` justo antes de `girox.depositToUser` y suelta
-  (`_sharedRelease`) SOLO si la carga seguro no salió (`_sharedNotSent(result)` o todavía no se llamó a la plataforma); dudoso ⇒ queda tomada. Decide
+  (`_sharedRelease`) SOLO si la carga seguro no salió (`_sharedNotSent(result)` o todavía no se llamó a la plataforma); dudoso ⇒ queda tomada. GANAMOS manual (#272b): la carga a mano
+  registra algo ya hecho ⇒ nunca se frena (`doneAlready`); una automática / asignada es una TAREA: cuenta como cargada recién cuando el agente la marca hecha, y
+  rechazada NO se suelta sola. Decide
   solo ENTRE apps: no reemplaza a `claiming` ni a `HgcashCharge`. `src/services/sharedLedger.js` es el protocolo común: idéntico en todas las apps, no
   tocarlo en una sola; tampoco `_normName` / `_bankFromKey` ni el armado de `movementId` (cambian las claves). `BANK_SHARED_URI` va en los secrets, nunca
   en el repo, el panel ni un log. No renombrar `// ===== #251 REGISTRO COMPARTIDO` / su `fin` (número del origen). Detalle en

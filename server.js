@@ -2353,18 +2353,17 @@ async function hgcashHandleChargeFailure(movement, comprobante, errMsg, dataDesc
 }
 
 // Qué transferencia le corresponde a una carga manual SIN transferencia elegida: { target, source } o null. SOLO LEE (#272: la usa también el
-// registro compartido, antes de acreditar, para saber cuál reclamar). `excludeId` = la que el agente dijo que NO es.
-async function _hgManualCandidate(userId, amount, excludeId = null) {
+// registro compartido, antes de acreditar, para saber cuál reclamar). `excludeIds` = las que el agente dijo que NO son.
+async function _hgManualCandidate(userId, amount, excludeIds = []) {
   // Candidatos: movimientos matcheados a ese usuario, todavía no cargados.
   // Incluye 'needs_review' (frenados por la red de seguridad) para que, si el
   // agente confirma y carga a mano, ese movimiento quede consumido y no quede
   // colgado como pendiente en el panel.
   const cands = await BankMovement.find({
-    matchedUserId: userId,
+    matchedUserId: userId, movementId: { $nin: excludeIds },
     matchStatus: { $in: ['pending', 'error', 'needs_review'] }
   }).sort({ createdAt: -1 }).limit(10).lean();
-  const _not = (m) => !excludeId || m.movementId !== excludeId;
-  let target = cands.find(m => _not(m) && _amountsEqual(m.amount, amount));
+  let target = cands.find(m => _amountsEqual(m.amount, amount));
   let source = 'legacy_amount';
   if (!target) {
     // #183 Retro-vínculo por TITULAR: el agente cargó a mano ANTES de que el
@@ -2378,12 +2377,19 @@ async function _hgManualCandidate(userId, amount, excludeId = null) {
         .sort({ createdAt: -1 }).limit(5).select('originHolder').lean();
       const keys = Array.from(new Set(comps.map(c => _bankFromKey(c.originHolder)).filter(Boolean)));
       if (keys.length) {
-        const pend = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', fromKey: { $in: keys }, createdAt: { $gte: since } })
+        const pend = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', movementId: { $nin: excludeIds }, fromKey: { $in: keys }, createdAt: { $gte: since } })
           .sort({ createdAt: -1 }).limit(10).lean();
-        target = pend.find(m => _not(m) && _amountsEqual(m.amount, amount)) || null;
+        target = pend.find(m => _amountsEqual(m.amount, amount)) || null;
         if (target) source = 'legacy_name';
       }
     } catch (_) {}
+  }
+  // #272b: banco en modo SOMBRA (el de fábrica acá). Con el registro compartido prendido también cuenta lo vinculado en sombra de las últimas
+  // 24 h: si no, esa carga a mano no se anotaba y otra app podía cargar la misma transferencia. Apagado, como siempre (no se mira).
+  if (!target && (await _sharedMode()) !== 'off') {
+    const sh = await BankMovement.find({ matchedUserId: userId, movementId: { $nin: excludeIds }, matchStatus: 'shadow_matched', createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } })
+      .sort({ createdAt: -1 }).limit(10).lean();
+    target = sh.find(m => _amountsEqual(m.amount, amount)) || null;
   }
   return target ? { target, source } : null;
 }
@@ -2401,17 +2407,18 @@ async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = nul
     if (!userId || !(Number(amount) > 0)) return false;
 
     // #272: `opts.target` = la transferencia que el registro compartido ya reclamó para esta carga (va primero); si otro la tomó, se busca como siempre.
-    const found = (opts && opts.target) || await _hgManualCandidate(userId, amount, opts && opts.excludeId);
+    const found = (opts && opts.target) || await _hgManualCandidate(userId, amount, (opts && opts.excludeIds) || []);
     if (!found) return false;
     const target = found.target, source = found.source;
 
     // Claim atómico (evita choque con un reintento automático).
     const claimed = await BankMovement.findOneAndUpdate(
-      { movementId: target.movementId, matchStatus: { $in: ['pending', 'error', 'needs_review'] } },
-      { $set: { matchStatus: 'manual_charged', chargedAt: new Date(), matchedUserId: userId, matchedUsername: username, transactionId: txId, chargeSource: source } },
+      { movementId: target.movementId, matchStatus: { $in: ['pending', 'error', 'needs_review'].concat(target.matchStatus === 'shadow_matched' ? ['shadow_matched'] : []) } }, // en sombra: solo si la trajo _hgManualCandidate (#272b)
+      { $set: Object.assign({ matchStatus: 'manual_charged', chargedAt: new Date(), matchedUserId: userId, matchedUsername: username, transactionId: txId, chargeSource: source },
+        /^tomada \(sin terminar\)/.test(target.chargeError || '') ? { chargeError: null } : {}) }, // #272b: ya se cargó, ese cartel no va más
       { new: true }
     );
-    if (!claimed) return (opts && opts.target) ? hgcashConsumeOnManualDeposit(userId, username, amount, txId, { excludeId: opts.excludeId }) : false;
+    if (!claimed) return (opts && opts.target) ? hgcashConsumeOnManualDeposit(userId, username, amount, txId, { excludeIds: opts.excludeIds }) : false;
     if (txId) { Transaction.updateOne({ id: txId }, { $set: { 'metadata.movementId': target.movementId } }).catch(() => {}); }
     _emitHgcashUpdate('cargado', target.movementId);
 
@@ -3069,11 +3076,12 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
     } else if (!_sh.go) {
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       const st = _sh.taken && _sh.done ? 'duplicate' : 'needs_review';
-      const why = _sh.taken ? `${_sh.done ? 'ya cargada' : 'tomada (sin terminar)'} en ${_sh.who}` : 'no se pudo consultar el registro compartido entre apps';
+      const why = _sh.taken ? _sharedTakenMark(_sh, movClaim).chargeError : 'no se pudo consultar el registro compartido entre apps';
       await BankMovement.updateOne({ movementId: movement.movementId },
         { $set: Object.assign({ matchStatus: st, matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId || _shadowCompId, chargeError: why }, _sh.taken && _sh.done ? { sharedTakenBy: _sh.taken.app } : {}) });
       if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: st, matchedMovementId: movement.movementId } });
-      if (!_sh.taken) await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⚠️ Transferencia de $${Number(amount).toLocaleString('es-AR')}: ${why}. NO se cargó sola. Fijate si el cliente la cargó en otra app y, si no, asignala desde la bandeja.`);
+      if (_sh.taken) await _sharedDoubtNote(_sh, movClaim, user);
+      else await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⚠️ Transferencia de $${Number(amount).toLocaleString('es-AR')}: ${why}. NO se cargó sola. Fijate si el cliente la cargó en otra app y, si no, asignala desde la bandeja.`);
       _emitHgcashUpdate('compartida', movement.movementId);
       return { ok: false, reason: _sh.taken ? 'shared_taken' : 'shared_unavailable', error: _sh.taken ? `Esta transferencia está ${why}. No se cargó.` : 'No se pudo consultar si otra app ya la cargó. Si ya lo verificaste, podés forzarla.' };
     }
@@ -11371,7 +11379,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   // (Fuera del try: el catch tiene que poder liberar el movimiento reclamado.)
   let _bankMovementId = null;
   let _bankClaimed = null; // movimiento reclamado (estado previo) para liberarlo si la carga falla
-  let _shDep = null, _platSent = false; // #272: reclamo en el registro compartido / ¿ya se llamó a la plataforma? (el catch decide si se suelta)
+  let _shDep = null, _platSent = false, _shCand = null, _shMode = 'off'; // #272: reclamo en el registro compartido / ¿ya se llamó a la plataforma? / transferencia que se va a consumir sin que la eligieran (el catch decide si se suelta)
   try {
     const { userId, username, amount, description } = req.body;
     let bonus = req.body.bonus || 0; // #189: puede pisarse con los bonos PENDIENTES del cliente (abajo)
@@ -11428,6 +11436,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     const bonusRequested = parseFloat(bonus) > 0;
     const _depTxId = uuidv4();
 
+    _shMode = await _sharedMode(); // #272
     // #183: si el agente eligió una transferencia de la bandeja, el monto tiene que
     // ser EXACTAMENTE el de la transferencia y se reclama atómico antes de acreditar
     // (así la carga automática no la puede tomar en el medio).
@@ -11437,6 +11446,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       if (!_amountsEqual(mv.amount, amount)) return res.status(400).json({ error: `El monto ($${Number(amount).toLocaleString('es-AR')}) no coincide con la transferencia elegida ($${Number(mv.amount).toLocaleString('es-AR')}).` });
       // #225: acepta también 'shadow_matched' (match en sombra) y un 'claiming' viejo.
       _bankClaimed = await BankMovement.findOneAndUpdate(_bankAgentClaimFilter(_bankMovementId), { $set: { matchStatus: 'claiming' } }, { new: false });
+      // #272b: en GANAMOS manual el agente registra algo que YA hizo: una que el registro compartido cerró por cargada en otra app también se acepta.
+      if (!_bankClaimed && PLATFORM_MANUAL && _shMode !== 'off') {
+        _bankClaimed = await BankMovement.findOneAndUpdate({ movementId: _bankMovementId, matchStatus: 'duplicate', sharedTakenBy: { $ne: null }, chargeError: /^ya cargada en / }, { $set: { matchStatus: 'claiming' } }, { new: false });
+      }
       if (!_bankClaimed) {
         const _now = await BankMovement.findOne({ movementId: _bankMovementId }).select('matchStatus matchedUsername sharedTakenBy updatedAt').lean();
         logger.warn(`[bank] ${req.user.username} quiso anclar la carga de $${amount} a ${user.username} con el movimiento ${_bankMovementId} y no se pudo tomar: estado=${_now ? _now.matchStatus : 'inexistente'} matched=${(_now && _now.matchedUsername) || '-'}`);
@@ -11459,30 +11472,38 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // #272 REGISTRO COMPARTIDO: con transferencia (elegida, o la que esta carga va a consumir) se reclama; sin ella se mira si el comprobante
     // de este cliente ya se cargó en otra app. `sharedForce` = el cajero ya vio el aviso y confirmó (no vale si la transferencia la eligió él).
     // Apagado no busca ni cambia nada.
-    let _shCand = null, _shNotThis = null;
-    const _shMode = await _sharedMode();
+    // #272b MODO MANUAL (GANAMOS): acá el agente registra algo que YA hizo en GANAMOS ⇒ nunca se frena: se avisa, se anota y, si choca, el ciclo
+    // da la alerta de carga doble. La automática y la asignada (todavía no hechas) sí se frenan.
+    const _shNotThis = []; // transferencias que el cajero confirmó que NO son la de esta carga (tampoco se consumen después)
     if (_shMode !== 'off') {
       const _shForce = !!(req.body && req.body.sharedForce === true);
-      if (!_bankClaimed) _shCand = await _sharedManualTarget(user.id, parseFloat(amount));
-      const _shTarget = _bankClaimed || (_shCand && _shCand.target) || null;
       const _shNoBase = () => _emitAdminOnlyChatNote(user.id, user.username, '🔗 ⚠️ Carga a mano hecha SIN poder consultar el registro compartido: puede estar cargada en otra app. Verificá.');
-      if (_shTarget) {
-        _shDep = await _sharedClaim(_shTarget, user, 'a mano');
-        if (!_shDep.go && _shDep.unavailable) await _shNoBase();
-        else if (!_shDep.go) {
-          const _shMark = _shDep.done ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${_shDep.who}`, sharedTakenBy: _shDep.taken.app } : { chargeError: `tomada (sin terminar) en ${_shDep.who}` };
-          if (_bankClaimed) await _bankRelease(_shMark.matchStatus, _shMark);
-          else {
-            await BankMovement.updateOne({ movementId: _shTarget.movementId, matchStatus: _shTarget.matchStatus }, { $set: _shMark }).catch(() => {});
-            _emitHgcashUpdate('compartida', _shTarget.movementId);
-          }
-          if (_bankClaimed || !_shForce) return res.status(409).json({ error: `Esta transferencia ${_shDep.done ? 'ya se cargó' : 'la está cargando (o quedó en revisión)'} en ${_shDep.who}. No se cargó.`, code: 'SHARED_TAKEN', canForce: !_bankClaimed });
-          _shNotThis = _shTarget.movementId; _shCand = null; // forzada: es otra plata, no esta transferencia (que tampoco se consuma después)
+      if (!_bankClaimed) _shCand = await _sharedManualTarget(user.id, parseFloat(amount));
+      let _shTarget = _bankClaimed || (_shCand && _shCand.target) || null;
+      const _shHad = !!_shTarget;
+      while (_shTarget) { // si el cajero fuerza, la SIGUIENTE transferencia igual también se reclama antes de usarla
+        _shDep = await _sharedClaim(_shTarget, user, 'a mano', { doneAlready: PLATFORM_MANUAL });
+        if (_shDep.unavailable && _shMode === 'block') await _shNoBase();
+        if (_shDep.go || _shDep.unavailable) break;
+        const _shMark = _sharedTakenMark(_shDep, _shTarget);
+        if (_bankClaimed) await _bankRelease(_shMark.matchStatus, _shMark);
+        else {
+          await BankMovement.updateOne({ movementId: _shTarget.movementId, matchStatus: _shTarget.matchStatus }, { $set: _shMark }).catch(() => {});
+          _emitHgcashUpdate('compartida', _shTarget.movementId);
         }
-      } else if (!_shForce && _shMode === 'block') {
+        await _sharedDoubtNote(_shDep, _shTarget, user);
+        if (_bankClaimed || !_shForce) return res.status(409).json({ error: `Esta transferencia ${_shDep.done ? 'ya se cargó' : 'la está cargando (o quedó en revisión)'} en ${_shDep.who}. No se cargó.`, code: 'SHARED_TAKEN', canForce: !_bankClaimed });
+        _shNotThis.push(_shTarget.movementId); _shCand = null; _shTarget = null;
+        if (_shNotThis.length < 10) { _shCand = await _sharedManualTarget(user.id, parseFloat(amount), _shNotThis); _shTarget = (_shCand && _shCand.target) || null; }
+      }
+      if (!_shHad && !_shForce && _shMode === 'block') {
         const _o = await _sharedManualLookup(user, parseFloat(amount));
         if (_o && _o.unavailable) await _shNoBase();
-        else if (_o) return res.status(409).json({ error: _o.sure ? `La transferencia del comprobante de este cliente ${_o.done ? 'ya se cargó' : 'está tomada (sin terminar)'} en ${_o.who}.` : `El mismo titular ya cargó $${Number(amount).toLocaleString('es-AR')} en ${_o.who} en las últimas 24 h. Puede ser la misma transferencia.`, code: 'SHARED_TAKEN', canForce: true });
+        else if (_o) {
+          const _oTxt = _o.sure ? `La transferencia del comprobante de este cliente ${_o.done ? 'ya se cargó' : 'está tomada (sin terminar)'} en ${_o.who}.` : `El mismo titular ya cargó $${Number(amount).toLocaleString('es-AR')} en ${_o.who} en las últimas 24 h. Puede ser la misma transferencia.`;
+          if (!PLATFORM_MANUAL) return res.status(409).json({ error: _oTxt, code: 'SHARED_TAKEN', canForce: true });
+          await _emitAdminOnlyChatNote(user.id, user.username, `🔗 ⚠️ ${_oTxt} Esta carga se registró igual porque ya la hiciste en GANAMOS: verificá si es una carga doble.`);
+        }
       }
     }
     _platSent = true;
@@ -11566,8 +11587,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         // (réplica #162 de AUTOREEMBOLSOSjygactivo) Se LANZA acá, como siempre: reclama la transferencia apenas se acreditó la
         // carga (ninguna auto-carga la toma en el medio). Se ESPERA después del Transaction.create, donde se persiste el vínculo
         // del lado de la carga: su updateOne interno corre antes de que la Transaction exista y no encontraba nada.
-        _consumeP = hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depTxId, _shCand || _shNotThis ? { target: _shCand, excludeId: _shNotThis } : null).catch(() => false);
-        if (_shMode !== 'off') _consumeP.then((linked) => { if (!linked) _sharedNoteUnlinked(user, parseFloat(amount)); }).catch(() => {}); // #272: carga a mano sin transferencia
+        _consumeP = hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depTxId, _shMode !== 'off' ? { target: _shCand, excludeIds: _shNotThis } : null).catch(() => false);
+        if (_shMode !== 'off') _consumeP.then((linked) => { if (!linked) _sharedNoteUnlinked(user, parseFloat(amount), !!(req.body && req.body.sharedForce === true)); }).catch(() => {}); // #272: carga a mano sin transferencia
       }
 
       // ROI de las estrategias: si el depósito incluyó bono, marcamos el
@@ -11961,14 +11982,16 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         bonusError: bonusRequested && !bonusActuallyApplied ? bonusJgResult?.error : null
       });
     } else {
-      if (_sharedNotSent(result)) await _sharedRelease(_shDep); // #272: antes de devolverla a la bandeja; dudoso ⇒ el reclamo QUEDA
-      await _bankRelease(); // #183: la transferencia vuelve a la bandeja
+      const _shDoubt = _shMode !== 'off' && !_sharedNotSent(result); // #272: dudoso ⇒ el reclamo QUEDA y la transferencia lo dice (#272b)
+      if (_shDoubt) await _sharedMarkDoubt(_shCand); else await _sharedReleaseManual(_shDep, _shCand); // antes de devolverla a la bandeja
+      await _bankRelease(undefined, _shDoubt ? { chargeError: SHARED_DOUBT } : undefined); // #183: la transferencia vuelve a la bandeja
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${bonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
     }
   } catch (error) {
-    if (!_platSent) await _sharedRelease(_shDep); // #272: seguro no salió
-    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed).catch(() => {}); // #183
+    const _shDoubt = _platSent && _shMode !== 'off';
+    if (_shDoubt) await _sharedMarkDoubt(_shCand); else await _sharedReleaseManual(_shDep, _shCand); // #272: sin haber llamado a la plataforma, seguro no salió
+    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed, undefined, _shDoubt ? { chargeError: SHARED_DOUBT } : undefined).catch(() => {}); // #183
     console.error('Error realizando depósito:', error);
     res.status(500).json({ error: 'Error del servidor' });
   }
@@ -22114,10 +22137,10 @@ function _sharedNotSent(r) {
   return h >= 400 && h < 500 && ![408, 409, 425, 429].includes(h);
 }
 // Transferencia que va a consumir una carga a mano sin transferencia elegida (mismo criterio que el consumo). Solo lee; nunca tira.
-async function _sharedManualTarget(userId, amount) {
+async function _sharedManualTarget(userId, amount, excludeIds = []) {
   try {
     if (!(await getHgcashConfig()).enabled && !(await getFinproConfig()).enabled) return null;
-    return await _hgManualCandidate(userId, amount);
+    return await _hgManualCandidate(userId, amount, excludeIds);
   } catch (_) { return null; }
 }
 function _sharedNameHash(name) { const k = _bankFromKey(name); return k ? sharedLedger.hash('name', k) : null; }
@@ -22126,7 +22149,8 @@ function _sharedPeople(m) {
   return [_sharedNameHash(m && m.fromName), cbu.length === 22 ? sharedLedger.hash('cbu', cbu) : null, cuit.length === 11 ? sharedLedger.hash('cuit', cuit) : null].filter(Boolean);
 }
 // Reclama la transferencia antes de acreditar. Devuelve { go, token, keys, taken, unavailable, mode }. Nunca tira.
-async function _sharedClaim(movement, user, via) {
+// `doneAlready` (#272b, carga a mano en GANAMOS): lo que se registra ya está hecho ⇒ nunca frena, solo avisa.
+async function _sharedClaim(movement, user, via, { doneAlready = false } = {}) {
   const mode = await _sharedMode();
   if (mode === 'off') return { go: true, mode };
   const app = _sharedApp(), keys = sharedLedger.transferKeys(movement);
@@ -22140,19 +22164,47 @@ async function _sharedClaim(movement, user, via) {
   if (r.taken) {
     const who = `${r.taken.app}${r.taken.username ? ' (@' + r.taken.username + ')' : ''}`;
     const done = r.taken.state === 'charged';
-    sharedLedger.event(app, mode === 'block' ? 'frenada' : 'aviso', { other: r.taken.app, otherUser: r.taken.username || null, username: user.username, amount: Number(movement.amount), via }).catch(() => {});
-    await _emitAdminOnlyChatNote(user.id, user.username, mode === 'block'
+    sharedLedger.event(app, mode === 'block' && !doneAlready ? 'frenada' : 'aviso', { other: r.taken.app, otherUser: r.taken.username || null, username: user.username, amount: Number(movement.amount), via }).catch(() => {});
+    await _emitAdminOnlyChatNote(user.id, user.username, doneAlready
+      ? `🔗 ⚠️ Esta transferencia de ${amt} ${done ? 'YA SE CARGÓ' : 'figura tomada'} en ${who}. Se registró igual porque ya la cargaste en GANAMOS: verificá si es una carga doble.`
+      : mode === 'block'
       ? `🔗 ⛔ Esta transferencia de ${amt} ${done ? 'YA SE CARGÓ' : 'la está cargando (o quedó en revisión)'} en ${who}. NO se cargó acá.`
       : `🔗 ⚠️ MODO AVISO — esta transferencia de ${amt} ${done ? 'ya se cargó' : 'figura tomada'} en ${who}. Se cargó igual porque el registro compartido todavía no frena: verificá si es una carga doble.`);
     logger.warn(`[shared] ${mode} mov=${movement.movementId} ${amt} user=${user.username} ya en ${r.taken.app} (${r.taken.state})`);
-    return { go: mode !== 'block', mode, taken: r.taken, who, done };
+    return { go: mode !== 'block' || doneAlready, mode, taken: r.taken, who, done };
   }
   logger.warn(`[shared] registro compartido sin respuesta (${mode}): ${r.error}`);
-  return { go: mode !== 'block', mode, unavailable: true, error: r.error };
+  return { go: mode !== 'block' || doneAlready, mode, unavailable: true, error: r.error };
 }
 // SIEMPRE con await y ANTES de devolver la transferencia a la bandeja: si no, un reintento inmediato encuentra el reclamo todavía puesto,
 // no anota nada, y el borrado tardío deja esa carga sin registrar. Nunca tira; como mucho demora ~3 s.
 async function _sharedRelease(sh) { if (sh && sh.token) await sharedLedger.release(_sharedApp(), sh.keys, sh.token).catch(() => {}); }
+// #272b: lo mismo para una carga A MANO cuya transferencia el cajero NO eligió (no está reservada): si en el medio la tomó la automática de
+// ESTA app, el reclamo ahora protege a esa carga y no se suelta. Se reserva un instante para que no la tome justo mientras se suelta.
+async function _sharedReleaseManual(sh, cand) {
+  if (!sh || !sh.token) return;
+  if (!cand) return _sharedRelease(sh);
+  const m = cand.target;
+  const prev = await BankMovement.findOneAndUpdate({ movementId: m.movementId, matchStatus: m.matchStatus, chargeAttempts: m.chargeAttempts == null ? null : m.chargeAttempts },
+    { $set: { matchStatus: 'claiming' } }, { new: false }).catch(() => null);
+  if (!prev) return;
+  await _sharedRelease(sh);
+  await _bankReleaseClaim(m.movementId, prev);
+}
+// #272b: un intento NUESTRO que pudo haber entrado. Se anota en la transferencia para que el registro no la dé por cerrada sin avisar.
+const SHARED_DOUBT = 'SIN CONFIRMAR: verificar en la plataforma';
+function _sharedOwnDoubt(m) { return !!m && (Number(m.chargeAttempts) > 0 || String(m.chargeError || '').includes('SIN CONFIRMAR')); }
+async function _sharedMarkDoubt(cand) { // la transferencia elegida se anota al devolverla (_bankRelease)
+  if (cand) await BankMovement.updateOne({ movementId: cand.target.movementId, matchStatus: cand.target.matchStatus }, { $set: { chargeError: SHARED_DOUBT } }).catch(() => {});
+}
+// Cómo queda acá una transferencia que otra app ya cargó (cerrada) o tiene tomada (abierta), sin perder la duda propia si la hay.
+function _sharedTakenMark(sh, m) {
+  if (sh.done) return { matchStatus: 'duplicate', sharedTakenBy: sh.taken.app, chargeError: `ya cargada en ${sh.who}${_sharedOwnDoubt(m) ? ' · OJO: acá hubo un intento SIN CONFIRMAR, posible carga doble' : ''}` };
+  return { chargeError: `tomada (sin terminar) en ${sh.who}${String((m && m.chargeError) || '').includes('SIN CONFIRMAR') ? ' · ' + SHARED_DOUBT : ''}` };
+}
+async function _sharedDoubtNote(sh, m, user) {
+  if (sh.done && _sharedOwnDoubt(m)) await _emitAdminOnlyChatNote(user.id, user.username, `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de $${Number(m.amount).toLocaleString('es-AR')} se cargó en ${sh.who} y acá hubo un intento que pudo haber entrado. Verificá en la plataforma y descontá donde no corresponda.`);
+}
 // En otra app cargaron A MANO, sin transferencia, el mismo monto al mismo titular: se avisa (no frena: pueden ser dos transferencias).
 async function _sharedWarnUnlinked(movement, user, app) {
   const r = await sharedLedger.findUnlinked(app, [_sharedNameHash(movement.fromName)].filter(Boolean), Number(movement.amount), new Date(Date.now() - sharedLedger.DAY));
@@ -22181,12 +22233,18 @@ async function _sharedManualLookup(user, amount) {
   } catch (e) { logger.warn(`[shared] consulta de carga manual: ${e.message}`); }
   return null;
 }
-async function _sharedNoteUnlinked(user, amount) {
+// #272b: si hay UN solo comprobante que coincide y trae COELSA, la transferencia queda anotada como cargada aunque el aviso del banco no haya
+// llegado (si no, otra app la cargaba al llegarle). `forced` = el cajero dijo que es OTRA transferencia: no se anota.
+async function _sharedNoteUnlinked(user, amount, forced = false) {
   try {
     const app = _sharedApp(); if (!app || (await _sharedMode()) === 'off') return;
     const comps = await _sharedRecentReceipts(user.id, amount);
     const holders = [...new Set(comps.map((c) => _sharedNameHash(c.originHolder)).filter(Boolean))];
     if (holders.length) await sharedLedger.addUnlinked(app, { username: user.username, amount: Number(amount), holders });
+    const one = comps.length === 1 && comps[0].amount != null ? comps[0] : null, c = one && !forced ? sharedLedger.normCoelsa(one.coelsaCode) : null;
+    if (!c) return;
+    const r = await sharedLedger.markCharged(app, ['c:' + c], { amount: Number(amount), username: user.username, via: 'a mano (comprobante)', holder: _sharedNameHash(one.originHolder), chargedAt: new Date() });
+    if (r.conflict) await _sharedAlertDouble(app, { movementId: 'comprobante', amount, matchedUserId: user.id, matchedUsername: user.username, fromName: one.originHolder }, r.conflict);
   } catch (_) {}
 }
 // Comprobante recién leído: ¿el mismo (imagen o COELSA) también lo mandaron en otra app? Solo avisa.
@@ -22207,6 +22265,45 @@ async function _sharedReceiptCheck(comp) {
 // Cada minuto: (A) anota TODO lo cargado acá, por el camino que sea; (B) marca lo pendiente que ya cargó otra app; (C) completa las
 // personas conocidas con el historial. Idempotente: puede correr en todas las instancias a la vez.
 let _sharedTickBusy = false;
+// #272b GANAMOS manual: una carga automática / asignada es una TAREA para el agente, no una carga hecha. Estado de esa tarea ('pending' | 'done' |
+// 'rejected'), o null si no es por tarea o no existe (⇒ se trata como cargada). Si la lectura falla, tira: se reintenta al minuto.
+async function _sharedTaskStatus(m) {
+  if (!PLATFORM_MANUAL || !girox.PlatformTask || !(m.matchStatus === 'auto_charged' || ['auto', 'assigned'].includes(m.chargeSource))) return null;
+  const refs = [m.coelsaCode, m.externalId, m.movementId].map((x) => String(x || '').trim()).filter(Boolean).map((x) => ('vip-hg-' + x).slice(0, 100)); // misma reference que hgcashAutoCarga (el COELSA pudo llegar después)
+  const rows = await girox.PlatformTask.find({ reference: { $in: refs } }).select('reference status').lean();
+  const t = refs.map((x) => rows.find((y) => y.reference === x)).find(Boolean);
+  return t ? t.status : null;
+}
+const SHARED_RENEW_MS = 10 * 60 * 1000; // bien por debajo de los 30 min de "Soltar"
+const _sharedRenewed = new Map();
+// Anota UNA transferencia cargada acá. false = la base común no contesta (se corta la pasada). Tarea pendiente ⇒ sigue TOMADA (renovada) y no
+// "cargada"; hecha ⇒ cargada; rechazada ⇒ no se anota y el reclamo NO se suelta solo (el agente pudo rechazarla por haberla cargado a mano):
+// lo suelta una persona con 🔓 a los 30 min.
+async function _sharedSyncOne(app, m) {
+  const st = await _sharedTaskStatus(m), same = { movementId: m.movementId, sharedSync: m.sharedSync || null };
+  const keys = sharedLedger.transferKeys(m), meta = { amount: Number(m.amount), username: m.matchedUsername || null, via: m.chargeSource || null, movementId: m.movementId, holder: _sharedNameHash(m.fromName) };
+  if (st === 'pending') {
+    if (m.sharedSync === 'task' && Date.now() - (_sharedRenewed.get(m.movementId) || 0) < SHARED_RENEW_MS) return true;
+    const r = await sharedLedger.claim(app, keys, meta); if (r.unavailable) return false;
+    if (_sharedRenewed.size > 5000) _sharedRenewed.clear();
+    _sharedRenewed.set(m.movementId, Date.now());
+    // `taken`: se creó la tarea sin poder consultar (base caída) o en modo aviso, y la tiene otra app ⇒ se avisa ANTES de que el agente la haga.
+    const u = await BankMovement.updateOne(Object.assign(same, { sharedTakenBy: m.sharedTakenBy || null }), { $set: Object.assign({ sharedSync: 'task' }, r.taken ? { sharedTakenBy: r.taken.app } : {}) });
+    if (r.taken && r.taken.app !== m.sharedTakenBy && u && u.modifiedCount) await _sharedAlertDouble(app, m, r.taken, true);
+    return true;
+  }
+  _sharedRenewed.delete(m.movementId);
+  if (st === 'rejected') {
+    const u = await BankMovement.updateOne(same, { $set: { sharedSync: 'rejected' } });
+    if (u && u.modifiedCount && m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 La tarea de $${Number(m.amount).toLocaleString('es-AR')} se RECHAZÓ, pero la transferencia sigue tomada por esta app en el registro compartido. Si corresponde cargarla en otra app, soltala desde la bandeja de ESA app (🔓 Soltar, a los 30 minutos).`);
+    return true;
+  }
+  const r = await sharedLedger.markCharged(app, keys, Object.assign(meta, { chargedAt: m.chargedAt })); if (r.unavailable) return false;
+  const p = await sharedLedger.touchPeople(app, _sharedPeople(m)); if (p.unavailable) return false;
+  const u = await BankMovement.updateOne(same, { $set: r.conflict ? { sharedSync: 'conflict', sharedTakenBy: r.conflict.app } : Object.assign({ sharedSync: 'ok' }, m.sharedSync === 'task' && m.sharedTakenBy ? { sharedTakenBy: null } : {}) });
+  if (r.conflict && u && u.modifiedCount) await _sharedAlertDouble(app, m, r.conflict);
+  return true;
+}
 async function _sharedSyncTick() {
   if (_sharedTickBusy) return; _sharedTickBusy = true;
   try {
@@ -22217,24 +22314,21 @@ async function _sharedSyncTick() {
     const since = new Date(Date.now() - SHARED_BACK_MS);
     const done = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] }, createdAt: { $gte: new Date(Date.now() - 30 * 24 * 3600 * 1000) },
       $or: [{ chargedAt: { $gte: since } }, { chargedAt: null, createdAt: { $gte: since } }], sharedSync: null }) // createdAt: por el índice · sin chargedAt: acreditada cuyo registro local falló (#263b)
-      .sort({ chargedAt: 1 }).limit(200).select('-raw').lean();
-    for (const m of done) {
-      const r = await sharedLedger.markCharged(app, sharedLedger.transferKeys(m), { amount: Number(m.amount), username: m.matchedUsername || null, via: m.chargeSource || null, movementId: m.movementId, holder: _sharedNameHash(m.fromName), chargedAt: m.chargedAt });
-      if (r.unavailable) return;
-      const p = await sharedLedger.touchPeople(app, _sharedPeople(m)); if (p.unavailable) return;
-      const set = r.conflict ? { sharedSync: 'conflict', sharedTakenBy: r.conflict.app } : { sharedSync: 'ok' };
-      const u = await BankMovement.updateOne({ movementId: m.movementId, sharedSync: null }, { $set: set });
-      if (r.conflict && u && u.modifiedCount) await _sharedAlertDouble(app, m, r.conflict);
-    }
+      .sort({ chargedAt: -1 }).limit(200).select('-raw').lean(); // con atraso, primero lo más nuevo: es lo que otra app puede estar por cargar
+    for (const m of done) if (!(await _sharedSyncOne(app, m))) return;
+    // GANAMOS manual: las que esperan al agente, sin el límite de 3 días (la tarea se puede resolver después).
+    const waiting = PLATFORM_MANUAL ? await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] }, createdAt: { $gte: new Date(Date.now() - 60 * 24 * 3600 * 1000) }, sharedSync: 'task' })
+      .sort({ createdAt: -1 }).limit(500).select('-raw').lean() : [];
+    for (const m of waiting) if (!(await _sharedSyncOne(app, m))) return;
     const open = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: BANK_AGENT_CLAIMABLE_STATES }, createdAt: { $gte: since }, sharedTakenBy: null })
-      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeAttempts').lean();
+      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeAttempts chargeError').lean();
     const byKey = new Map(); for (const m of open) for (const k of sharedLedger.transferKeys(m)) byKey.set(k, m);
     const taken = await sharedLedger.lookup(app, [...byKey.keys()]);
     for (const t of (taken.rows || [])) {
       const m = byKey.get(t._id); if (!m || t.state !== 'charged') continue;
-      // Con un intento de carga de ACÁ (pudo quedar en duda: `chargeAttempts`, o un reclamo nuestro que la otra app pisó) no se cierra sola:
+      // Con un intento de carga de ACÁ (pudo quedar en duda: `_sharedOwnDoubt`, o un reclamo nuestro que la otra app pisó) no se cierra sola:
       // pudo haber entrado en las dos. Queda en la bandeja con el cartel.
-      const close = mode === 'block' && !(m.chargeAttempts > 0) && t.takenFrom !== app;
+      const close = mode === 'block' && !_sharedOwnDoubt(m) && t.takenFrom !== app;
       await BankMovement.updateOne({ movementId: m.movementId, matchStatus: m.matchStatus, sharedTakenBy: null },
         { $set: Object.assign({ sharedTakenBy: t.app }, close ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${t.app}${t.username ? ' (@' + t.username + ')' : ''}` } : {}) });
       _emitHgcashUpdate('compartida', m.movementId);
@@ -22244,12 +22338,15 @@ async function _sharedSyncTick() {
   } catch (e) { logger.warn(`[shared] sincronización: ${e.message}`); }
   finally { _sharedTickBusy = false; }
 }
-async function _sharedAlertDouble(app, m, c) {
+// `task` (#272b) = acá todavía es una tarea pendiente en GANAMOS: se está a tiempo de no hacerla.
+async function _sharedAlertDouble(app, m, c, task = false) {
   const amt = `$${Number(m.amount).toLocaleString('es-AR')}`, who = `${c.app}${c.username ? ' (@' + c.username + ')' : ''}`;
   logger.error(`[shared] POSIBLE CARGA DOBLE mov=${m.movementId} ${amt} acá=${m.matchedUsername} y en ${c.app}`);
   sharedLedger.event(app, 'CARGA DOBLE', { other: c.app, otherUser: c.username || null, username: m.matchedUsername || null, amount: Number(m.amount) }).catch(() => {});
-  if (m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} se cargó acá y también figura en ${who}. Verificá y descontá donde no corresponda.`);
-  try { if (telegramAlert.isEnabled()) { const e = telegramAlert.esc; await telegramAlert.send(`🚨 <b>${e(_projectLabel())}</b> — POSIBLE CARGA DOBLE entre apps\n${e(amt)} · ${e(m.fromName || '')}\nacá: @${e(m.matchedUsername || '?')} · también en ${e(who)}`); } } catch (_) {}
+  if (m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', task
+    ? `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} ${c.state === 'charged' ? 'YA SE CARGÓ' : 'figura tomada'} en ${who} y acá es una TAREA PENDIENTE. NO la cargues en GANAMOS sin verificar; si es la misma, rechazala.`
+    : `🔗 🚨 POSIBLE CARGA DOBLE: la transferencia de ${amt} de ${m.fromName || 'este titular'} se cargó acá y también figura en ${who}. Verificá y descontá donde no corresponda.`);
+  try { if (telegramAlert.isEnabled()) { const e = telegramAlert.esc; await telegramAlert.send(`🚨 <b>${e(_projectLabel())}</b> — POSIBLE CARGA DOBLE entre apps\n${e(amt)} · ${e(m.fromName || '')}\nacá: @${e(m.matchedUsername || '?')}${task ? ' (tarea pendiente en GANAMOS: no hacerla sin verificar)' : ''} · también en ${e(who)}`); } } catch (_) {}
 }
 const SHARED_BACKFILL_KEY = 'sharedledgerpeople';
 async function _sharedBackfillPeople(app) {
@@ -22311,12 +22408,14 @@ app.post('/api/admin/shared-ledger/remove-app', authMiddleware, adminMiddleware,
 app.post('/api/admin/shared-ledger/release', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general.' });
-    const m = await BankMovement.findOne({ movementId: String((req.body && req.body.movementId) || '') }).select('movementId provider coelsaCode').lean();
+    const m = await BankMovement.findOne({ movementId: String((req.body && req.body.movementId) || '') }).select('movementId provider coelsaCode chargeError').lean();
     if (!m) return res.status(404).json({ error: 'Transferencia no encontrada' });
     let n = 0; for (const k of sharedLedger.transferKeys(m)) { const r = await sharedLedger.forceRelease(k); if (r.unavailable) return res.status(503).json({ error: r.error }); n += r.released; }
-    if (n) await BankMovement.updateOne({ movementId: m.movementId, chargeError: /^tomada \(sin terminar\)/ }, { $set: { chargeError: null } });
+    // #272b: si ya no la tiene nadie (la soltaron del otro lado), el cartel también se limpia. Una duda propia anotada se conserva.
+    const left = await sharedLedger.lookup(_sharedApp(), sharedLedger.transferKeys(m)), free = left.unavailable ? n > 0 : !left.rows.length;
+    if (free) await BankMovement.updateOne({ movementId: m.movementId, chargeError: /^tomada \(sin terminar\)/ }, { $set: { chargeError: String(m.chargeError || '').includes('SIN CONFIRMAR') ? SHARED_DOUBT : null } });
     logger.warn(`[shared] ${req.user.username} soltó ${n} reclamo(s) de ${m.movementId}`);
-    res.json({ success: true, released: n });
+    res.json({ success: true, released: n, free });
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 // ===== fin #251 REGISTRO COMPARTIDO =====

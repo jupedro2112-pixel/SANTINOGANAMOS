@@ -6561,7 +6561,8 @@ async function sharedRelease(movementId) {
     try {
         const r = await authFetch('/api/admin/shared-ledger/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ movementId }) });
         const j = await r.json().catch(() => ({}));
-        showToast(!r.ok ? (j.error || 'No se pudo') : (j.released ? 'Suelta: ya la podés asignar' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.released ? 'success' : 'error');
+        showToast(!r.ok ? (j.error || 'No se pudo') : (j.free ? (j.released ? 'Suelta: ya la podés asignar' : 'Ya no la tiene tomada ninguna otra app: la podés asignar') : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.free ? 'success' : 'error');
+        if (r.ok) loadBankTray();
     } catch (_) { showToast('Error de conexión', 'error'); }
 }
 async function sharedRemoveApp(name) {
@@ -16603,7 +16604,7 @@ function _bankRowHtml(m) {
     if (isIn || m.provider === 'finpro') estado += _hgAccountTag(m); // #249/#251 banco y cuenta por la que entró
     if (m.status && !/done/i.test(m.status)) estado += ' <span style="font-size:10px;color:#ffb347;">(' + escapeHtml(m.status) + ')</span>';
     if (m.resolution) estado += '<br><span style="font-size:10px;color:#aaa;">No corresponde: ' + escapeHtml(m.resolutionNote || '') + ' (' + escapeHtml(m.resolvedBy || '') + ')</span>';
-    else if (m.chargeError) estado += '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0, 70)) + '</span>';
+    else if (m.chargeError) estado += '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0, /^(ya cargada|tomada) /.test(m.chargeError) ? 180 : 70)) + '</span>';
     if (m.sharedTakenBy) estado += '<br><span style="font-size:10px;color:#ffb347;">🔗 ' + (m.sharedSync === 'conflict' ? 'CARGADA TAMBIÉN en ' : 'ya cargada en ') + escapeHtml(m.sharedTakenBy) + '</span>';
     const usuario = m.matchedUsername ? '@' + escapeHtml(m.matchedUsername) : (m.payoutUsername ? '@' + escapeHtml(m.payoutUsername) : (m.sweepBy ? 'por ' + escapeHtml(m.sweepBy) : '—'));
     const fuente = m.chargeSource === 'assigned' ? ' <span style="font-size:10px;color:#aaa;">(asignada por ' + escapeHtml(m.assignedBy || '') + ')</span>' : (m.chargeSource === 'manual_link' ? ' <span style="font-size:10px;color:#aaa;">(manual anclada)</span>' : '');
@@ -16749,7 +16750,7 @@ async function bankAssignConfirm(force) {
         const j = await r.json().catch(() => ({}));
         if (!r.ok) {
             showToast(j.error || 'No se pudo acreditar', 'error');
-            if (j.canForce && fb) { fb.style.display = ''; }
+            if (j.canForce && fb) { fb.style.display = ''; fb.textContent = j.reason === 'shared_unavailable' ? '⚠️ Cargar igual (ya verifiqué en las otras apps)' : '⚠️ Forzar (son 2 transferencias reales)'; }
             if (btn) { btn.disabled = false; btn.textContent = '💰 Acreditar a este usuario'; }
             if (j.reason === 'ambiguous' || j.reason === 'claimed' || j.reason === 'shared_taken') { hideModal('bankAssignModal'); loadBankTray(); }
             return;

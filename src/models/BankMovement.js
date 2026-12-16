@@ -98,7 +98,7 @@ const bankMovementSchema = new mongoose.Schema({
   chargeAttempts: { type: Number, default: 0 }, // intentos de auto-carga fallidos
   chargedAt: { type: Date, default: null },
   // #251 REGISTRO COMPARTIDO (#272). Sin valor por defecto: solo se escriben con la función prendida.
-  sharedSync: { type: String },    // 'ok' = anotada en la base común | 'conflict' = otra app ya la tenía (posible carga doble)
+  sharedSync: { type: String },    // 'ok' = anotada en la base común | 'conflict' = otra app ya la tenía (posible carga doble) | 'task' = tarea pendiente en GANAMOS | 'rejected' = esa tarea se rechazó
   sharedTakenBy: { type: String }, // la app que la cargó
 
   createdAt: { type: Date, default: Date.now, index: true }

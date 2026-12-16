@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (última entrada: #272)
+> **Última actualización: 2026-12-16** (última entrada: #272b)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -78,6 +78,26 @@
 
 ## Sesión 2026-12-16
 
+### 272b. 🔗 Registro compartido: correcciones de la auditoría independiente (con #251d del origen) — admin-sw v89
+
+Con la llave apagada nada cambia. `src/services/sharedLedger.js` no se tocó.
+
+- **GANAMOS manual, carga a mano:** el agente registra algo que YA hizo ⇒ no se frena nunca (`_sharedClaim(..., { doneAlready:true })`): aviso en el
+  chat, se registra y el ciclo da la alerta de carga doble. Vale también para una que el registro había cerrado como "ya cargada". La automática y
+  la asignada sí se frenan.
+- **GANAMOS manual, tareas:** el ciclo mira la `PlatformTask` (`vip-hg-…`). Pendiente ⇒ sigue `claimed` (`sharedSync:'task'`, renovada cada 10 min);
+  hecha ⇒ `charged`, aunque pasen más de 3 días (hasta 60); rechazada ⇒ `sharedSync:'rejected'`, no se marca ni se suelta sola: la suelta una persona
+  con 🔓 desde la otra app a los 30 min. Si la tarea se creó con la base caída y otra app la tiene, avisa antes de que el agente la haga.
+- **Forzar con otra igual:** la siguiente también se reclama antes de usarla; las de otra app se saltean con su nota (`excludeIds`).
+- **A mano antes del aviso del banco:** con UN solo comprobante del mismo monto y con COELSA queda anotada (`c:<COELSA>`).
+- **Modo sombra:** con el registro prendido, la carga a mano sin elegir también toma las `shadow_matched` del cliente de las últimas 24 h.
+- **No suelta lo que usa la automática:** una candidata no elegida se suelta solo si sigue como se la vio (estado e intentos), reservándola un instante.
+- **Dudas propias:** una carga a mano sin respuesta clara deja "SIN CONFIRMAR: verificar en la plataforma". El ciclo no cierra una con duda; los
+  caminos de carga sí, conservando la duda en el texto y con nota de posible carga doble (así no se repite el 409).
+- El ciclo anota primero lo más nuevo. Panel: el botón de forzar dice el motivo; "Soltar" limpia el cartel si ya no la tiene nadie.
+- **Tests:** `test-shared-ledger.js` 120 (39 nuevos; 29 fallaban antes). Ya fallaban: `test-sorteos-server.js` (línea 131) y, a veces,
+  `test-weekly-refund-flow.js` ("fecha en el pasado", compara milisegundos).
+
 ### 272. 🔗 Registro compartido de transferencias entre apps (APAGADO de fábrica) — réplica #251 / #251b / #251c de AUTOREEMBOLSOSjygactivo (18dc8af) — admin-sw v88
 
 Pedido del owner: las apps comparten banco y ninguna sabía si una transferencia ya se había cargado en otra. Todas anotan en una base de
@@ -93,9 +113,7 @@ cambia nada. `src/services/sharedLedger.js` es copia byte a byte del origen (es 
   reintento de acá, con la misma reference, lo vuelve a conseguir). La llave y el modo se leen directo de la base en forma estricta (acá
   `featureFlags` da "apagado" con la base caída). El ciclo mira también `shadow_matched` y las acreditadas sin `chargedAt` (#263b), y no cierra
   sola una transferencia con un intento de carga propio.
-- **Límites:** en modo manual una tarea RECHAZADA por el agente sigue figurando cargada (acá y en la base común): otra app que frena no la carga.
-  En modo sombra, una carga a mano SIN elegir la transferencia no la reclama (el consumo nunca miró `shadow_matched`): se apoya en el COELSA /
-  titular del comprobante. No ve fichas cargadas directo en el panel de la plataforma. Finpro sin COELSA y con otro id en cada app no se detecta.
+- **Límites:** (tarea rechazada y modo sombra: corregidos en #272b). No ve fichas cargadas directo en el panel de la plataforma. Finpro sin COELSA y con otro id en cada app no se detecta.
 - **No se replicó:** carga sin comprobante (#252), #253, PEPEPAY, #246b/c, #250.
 - **Test:** `node scripts/test-shared-ledger.js` (dos apps simuladas con el código real + compatibilidad de claves y hash con el origen).
 - **Pendiente:** cargar `BANK_SHARED_URI` en los secrets, prender en modo aviso y mirar antes de frenar. `test-sorteos-server.js` ya fallaba antes

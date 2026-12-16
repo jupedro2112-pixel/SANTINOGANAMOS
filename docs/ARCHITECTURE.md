@@ -2339,12 +2339,19 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Soltar (`_sharedRelease`)** solo con `_sharedNotSent(result)` (4xx salvo 408/409/425/429, monto inválido, sin configurar, `op_write_failed`) o si no se
   llegó a llamar a la plataforma. Lo demás queda tomado aunque acá se reintente: la misma app vuelve a conseguir su propio reclamo.
 - **Carga manual sin transferencia elegida:** `_hgManualCandidate` (solo lee; la misma búsqueda del consumo) dice cuál reclamar; se consume esa misma
-  (`opts.target`). Tomada por otra app ⇒ 409 `SHARED_TAKEN`, se confirma con `sharedForce` y queda excluida del consumo (`excludeId`). Sin candidata y en
+  (`opts.target`). Tomada por otra app ⇒ 409 `SHARED_TAKEN`, se confirma con `sharedForce` y queda excluida del consumo (`excludeIds`); la siguiente igual se
+  reclama también antes de usarla. Sin candidata y en
   `block` se miran los comprobantes (COELSA, o titular + monto en 24 h). Una elegida por el cajero no se puede forzar. Base caída ⇒ carga con nota.
+  Con el registro prendido la candidata puede ser una `shadow_matched` de las últimas 24 h. Sin transferencia y con un solo comprobante con COELSA y ese monto, se anota
+  `c:<COELSA>` (`_sharedNoteUnlinked`). Una candidata no elegida se suelta con `_sharedReleaseManual` (solo si nadie la tocó en el medio).
+- **Duda propia (`_sharedOwnDoubt`: `chargeAttempts` > 0 o "SIN CONFIRMAR" en `chargeError`):** el ciclo no la cierra; los caminos de carga la cierran como `duplicate`
+  conservando la duda en el texto y con nota de posible carga doble.
 - **Modo (`_sharedMode`)**: lee `features` y `sharedledger` directo de la base, sin memoria; si falla vale el último conocido.
-- **`_sharedSyncTick` (1 min):** anota lo cargado en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat + Telegram);
-  marca lo abierto que cargó otra app (en `block` pasa a `duplicate`, salvo con un intento propio: `chargeAttempts` o reclamo pisado) y lee el historial de
+- **`_sharedSyncTick` (1 min):** anota lo cargado en los últimos 3 días (lo más nuevo primero; `BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat + Telegram | `task` | `rejected`);
+  marca lo abierto que cargó otra app (en `block` pasa a `duplicate`, salvo con una duda propia o un reclamo pisado) y lee el historial de
   titulares (`Config['sharedledgerpeople']`, se relee al volver a prender la llave).
-- **Modo manual GANAMOS:** la `PlatformTask` creada cuenta como cargada. Si el agente la RECHAZA, acá y en la base común sigue figurando cargada.
+- **Modo manual GANAMOS:** la carga a mano del agente ya está hecha ⇒ nunca se frena (`doneAlready`), solo avisa. Una automática / asignada es una `PlatformTask`
+  (`_sharedTaskStatus`, por reference `vip-hg-…`): pendiente ⇒ `claimed` renovado cada 10 min (`sharedSync:'task'`); hecha ⇒ `charged`; rechazada ⇒ `'rejected'`, sin marcar ni
+  soltar (el agente pudo rechazarla por haberla cargado a mano): 🔓 desde la otra app a los 30 min. Acá el movimiento sigue `auto_charged` / `manual_charged`.
 - **Panel:** tarjeta 🔗 en 🏛️ Bancos (solo admin general; `/api/admin/shared-ledger*`), estado en la bandeja y "🔓 Soltar" (más de 30 min, nunca algo ya cargado).
 - Test: `node scripts/test-shared-ledger.js`.
