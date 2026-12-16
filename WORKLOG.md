@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16** (última entrada: #272b)
+> **Última actualización: 2026-12-16** (última entrada: #272c)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -77,6 +77,16 @@
 ---
 
 ## Sesión 2026-12-16
+
+### 272c. 🔗 Registro compartido: detalles de la segunda auditoría
+
+- **GANAMOS manual:** si al registrar una que el registro ya había cerrado falla la base, conserva "ya cargada en…" y suma la duda: el reintento funciona.
+- **Tarea rechazada:** avisa "sigue tomada" solo si el reclamo es de esta app (no en rechazadas de antes de prender la función ni si la tiene otra).
+- **Ciclo:** una duda propia que otra app ya cargó se avisa una vez en el chat y el cartel "tomada (sin terminar)" pasa a "ya cargada en…".
+- El mismo comprobante mandado dos veces cuenta como uno. "Soltar" libera solo reclamos de OTRAS apps.
+- **Riesgo aceptado:** el agente rechaza la tarea, igual la carga a mano con un comprobante SIN COELSA y alguien suelta la transferencia en la otra app:
+  ahí se puede cargar dos veces (nada las relaciona salvo el aviso por mismo titular y monto).
+- **Tests:** `test-shared-ledger.js` 130 (10 nuevos).
 
 ### 272b. 🔗 Registro compartido: correcciones de la auditoría independiente (con #251d del origen) — admin-sw v89
 

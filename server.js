@@ -11984,14 +11984,14 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     } else {
       const _shDoubt = _shMode !== 'off' && !_sharedNotSent(result); // #272: dudoso ⇒ el reclamo QUEDA y la transferencia lo dice (#272b)
       if (_shDoubt) await _sharedMarkDoubt(_shCand); else await _sharedReleaseManual(_shDep, _shCand); // antes de devolverla a la bandeja
-      await _bankRelease(undefined, _shDoubt ? { chargeError: SHARED_DOUBT } : undefined); // #183: la transferencia vuelve a la bandeja
+      await _bankRelease(undefined, _shDoubt ? { chargeError: _sharedDoubtText(_bankClaimed) } : undefined); // #183: la transferencia vuelve a la bandeja
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${bonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
     }
   } catch (error) {
     const _shDoubt = _platSent && _shMode !== 'off';
     if (_shDoubt) await _sharedMarkDoubt(_shCand); else await _sharedReleaseManual(_shDep, _shCand); // #272: sin haber llamado a la plataforma, seguro no salió
-    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed, undefined, _shDoubt ? { chargeError: SHARED_DOUBT } : undefined).catch(() => {}); // #183
+    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed, undefined, _shDoubt ? { chargeError: _sharedDoubtText(_bankClaimed) } : undefined).catch(() => {}); // #183
     console.error('Error realizando depósito:', error);
     res.status(500).json({ error: 'Error del servidor' });
   }
@@ -22194,6 +22194,11 @@ async function _sharedReleaseManual(sh, cand) {
 // #272b: un intento NUESTRO que pudo haber entrado. Se anota en la transferencia para que el registro no la dé por cerrada sin avisar.
 const SHARED_DOUBT = 'SIN CONFIRMAR: verificar en la plataforma';
 function _sharedOwnDoubt(m) { return !!m && (Number(m.chargeAttempts) > 0 || String(m.chargeError || '').includes('SIN CONFIRMAR')); }
+// Una que el registro ya había cerrado (`duplicate`, GANAMOS manual) conserva su "ya cargada en…": con ese texto se puede reintentar (#272c).
+function _sharedDoubtText(prev) {
+  const was = String((prev && prev.chargeError) || '');
+  return prev && prev.matchStatus === 'duplicate' && was ? (was.includes('SIN CONFIRMAR') ? was : `${was} · ${SHARED_DOUBT}`) : SHARED_DOUBT;
+}
 async function _sharedMarkDoubt(cand) { // la transferencia elegida se anota al devolverla (_bankRelease)
   if (cand) await BankMovement.updateOne({ movementId: cand.target.movementId, matchStatus: cand.target.matchStatus }, { $set: { chargeError: SHARED_DOUBT } }).catch(() => {});
 }
@@ -22241,7 +22246,8 @@ async function _sharedNoteUnlinked(user, amount, forced = false) {
     const comps = await _sharedRecentReceipts(user.id, amount);
     const holders = [...new Set(comps.map((c) => _sharedNameHash(c.originHolder)).filter(Boolean))];
     if (holders.length) await sharedLedger.addUnlinked(app, { username: user.username, amount: Number(amount), holders });
-    const one = comps.length === 1 && comps[0].amount != null ? comps[0] : null, c = one && !forced ? sharedLedger.normCoelsa(one.coelsaCode) : null;
+    const cs = comps.map((x) => (x.amount != null ? sharedLedger.normCoelsa(x.coelsaCode) : null)); // #272c: el MISMO comprobante mandado dos veces cuenta como uno
+    const one = comps[0], c = !forced && cs.length && cs.every(Boolean) && new Set(cs).size === 1 ? cs[0] : null;
     if (!c) return;
     const r = await sharedLedger.markCharged(app, ['c:' + c], { amount: Number(amount), username: user.username, via: 'a mano (comprobante)', holder: _sharedNameHash(one.originHolder), chargedAt: new Date() });
     if (r.conflict) await _sharedAlertDouble(app, { movementId: 'comprobante', amount, matchedUserId: user.id, matchedUsername: user.username, fromName: one.originHolder }, r.conflict);
@@ -22294,8 +22300,11 @@ async function _sharedSyncOne(app, m) {
   }
   _sharedRenewed.delete(m.movementId);
   if (st === 'rejected') {
+    // #272c: se avisa solo si el reclamo es NUESTRO de verdad (una rechazada de antes de prender la función, o que tiene otra app, no hay nada que soltar).
+    const held = await sharedLedger.lookup('', keys); if (held.unavailable) return false; // '' = de cualquier app
+    const mine = !m.sharedTakenBy && held.rows.some((x) => x.app === app && x.state === 'claimed');
     const u = await BankMovement.updateOne(same, { $set: { sharedSync: 'rejected' } });
-    if (u && u.modifiedCount && m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 La tarea de $${Number(m.amount).toLocaleString('es-AR')} se RECHAZÓ, pero la transferencia sigue tomada por esta app en el registro compartido. Si corresponde cargarla en otra app, soltala desde la bandeja de ESA app (🔓 Soltar, a los 30 minutos).`);
+    if (mine && u && u.modifiedCount && m.matchedUserId) await _emitAdminOnlyChatNote(m.matchedUserId, m.matchedUsername || '', `🔗 La tarea de $${Number(m.amount).toLocaleString('es-AR')} se RECHAZÓ, pero la transferencia sigue tomada por esta app en el registro compartido. Si corresponde cargarla en otra app, soltala desde la bandeja de ESA app (🔓 Soltar, a los 30 minutos).`);
     return true;
   }
   const r = await sharedLedger.markCharged(app, keys, Object.assign(meta, { chargedAt: m.chargedAt })); if (r.unavailable) return false;
@@ -22321,16 +22330,18 @@ async function _sharedSyncTick() {
       .sort({ createdAt: -1 }).limit(500).select('-raw').lean() : [];
     for (const m of waiting) if (!(await _sharedSyncOne(app, m))) return;
     const open = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: BANK_AGENT_CLAIMABLE_STATES }, createdAt: { $gte: since }, sharedTakenBy: null })
-      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeAttempts chargeError').lean();
+      .sort({ createdAt: -1 }).limit(300).select('movementId provider coelsaCode matchStatus chargeAttempts chargeError amount matchedUserId matchedUsername').lean();
     const byKey = new Map(); for (const m of open) for (const k of sharedLedger.transferKeys(m)) byKey.set(k, m);
     const taken = await sharedLedger.lookup(app, [...byKey.keys()]);
     for (const t of (taken.rows || [])) {
       const m = byKey.get(t._id); if (!m || t.state !== 'charged') continue;
       // Con un intento de carga de ACÁ (pudo quedar en duda: `_sharedOwnDoubt`, o un reclamo nuestro que la otra app pisó) no se cierra sola:
       // pudo haber entrado en las dos. Queda en la bandeja con el cartel.
-      const close = mode === 'block' && !_sharedOwnDoubt(m) && t.takenFrom !== app;
-      await BankMovement.updateOne({ movementId: m.movementId, matchStatus: m.matchStatus, sharedTakenBy: null },
-        { $set: Object.assign({ sharedTakenBy: t.app }, close ? { matchStatus: 'duplicate', chargeError: `ya cargada en ${t.app}${t.username ? ' (@' + t.username + ')' : ''}` } : {}) });
+      const own = _sharedOwnDoubt(m) || t.takenFrom === app, close = mode === 'block' && !own;
+      const sh = { done: true, taken: t, who: `${t.app}${t.username ? ' (@' + t.username + ')' : ''}` }, seen = own ? Object.assign({}, m, { chargeAttempts: 1 }) : m, mark = _sharedTakenMark(sh, seen);
+      const u = await BankMovement.updateOne({ movementId: m.movementId, matchStatus: m.matchStatus, sharedTakenBy: null },
+        { $set: Object.assign({ sharedTakenBy: t.app }, close ? mark : /^tomada \(sin terminar\)/.test(m.chargeError || '') ? { chargeError: mark.chargeError } : {}) });
+      if (own && u && u.modifiedCount && m.matchedUserId) await _sharedDoubtNote(sh, seen, { id: m.matchedUserId, username: m.matchedUsername || '' }); // #272c: una sola vez (sharedTakenBy ya quedó puesto)
       _emitHgcashUpdate('compartida', m.movementId);
     }
     if (taken.unavailable) return;
@@ -22410,7 +22421,9 @@ app.post('/api/admin/shared-ledger/release', authMiddleware, adminMiddleware, as
     if (req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general.' });
     const m = await BankMovement.findOne({ movementId: String((req.body && req.body.movementId) || '') }).select('movementId provider coelsaCode chargeError').lean();
     if (!m) return res.status(404).json({ error: 'Transferencia no encontrada' });
-    let n = 0; for (const k of sharedLedger.transferKeys(m)) { const r = await sharedLedger.forceRelease(k); if (r.unavailable) return res.status(503).json({ error: r.error }); n += r.released; }
+    const held = await sharedLedger.lookup(_sharedApp(), sharedLedger.transferKeys(m)); // #272c: solo lo de OTRAS apps; un reclamo propio puede ser de una carga en duda
+    if (held.unavailable) return res.status(503).json({ error: held.error });
+    let n = 0; for (const h of held.rows) { const r = await sharedLedger.forceRelease(h._id); if (r.unavailable) return res.status(503).json({ error: r.error }); n += r.released; }
     // #272b: si ya no la tiene nadie (la soltaron del otro lado), el cartel también se limpia. Una duda propia anotada se conserva.
     const left = await sharedLedger.lookup(_sharedApp(), sharedLedger.transferKeys(m)), free = left.unavailable ? n > 0 : !left.rows.length;
     if (free) await BankMovement.updateOne({ movementId: m.movementId, chargeError: /^tomada \(sin terminar\)/ }, { $set: { chargeError: String(m.chargeError || '').includes('SIN CONFIRMAR') ? SHARED_DOUBT : null } });
