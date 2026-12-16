@@ -1031,6 +1031,7 @@ tenían los 4 clientes viejos.
 | `VIP_WAGER_SCOPE` | `casino` | Qué apostado suma para el nivel (`casino` \| `total`) |
 | `VIP_WAGER_EPOCH` | `2026-07` | Primer mes que se acumula (cuando arrancó 1girox) |
 | `VIP_ACTIVE_DAYS` | `3` | Días de `lastLogin` que definen "activo" para el tick de 30 min |
+| `VIP_STATS_TIMEOUT_MS` | `35000` | Espera de las lecturas de stats del VIP (lectura PARCIAL: un grupo cortado no tira la tanda, #269) |
 | `GIROX_API_KEY_CONSULTAS` | — | Pool de keys SOLO-LECTURA coma-separadas, sufijo `:rpm` opcional (§4.3) |
 | `GIROX_PUBLISHER_MAX_RPM` | `30` | Techo local por instancia de las keys de publicista |
 | `GIROX_PUBLISHER_KEY_RPM` | — | Overrides `pk_x:rpm` por key de publicista puntual |
@@ -1388,7 +1389,8 @@ pendientes. Ahora los 3 registros guardan `originUrl` (= el `landingUrl` del alt
   code muestran un input extra para códigos de lote).
 - **Niveles VIP** (2026-08-03, réplica de Stake): se sube por APOSTADO acumulado de
   por vida (buckets `VipWagerMonth`, ver §2 y el motor en
-  `src/services/vipLevelService.js`). Escalera en `src/utils/vipLevels.js`: umbrales
+  `src/services/vipLevelService.js`; lee el batch de stats en modo PARCIAL — un grupo de key de publicista que se corta
+  no tira los datos de los demás, solo esos esperan al próximo tick, #269). Escalera en `src/utils/vipLevels.js`: umbrales
   de Stake en USD × `VIP_USD_ARS_RATE` (1500) — Bronce $15M ARS … Diamante V $750.000M.
   Cada nivel destraba: (a) **bono one-time** al alcanzarlo (lo acredita el motor con
   depósito libre, reference `vip-lvl-<userId>-<idx>`, aviso por chat+push vía

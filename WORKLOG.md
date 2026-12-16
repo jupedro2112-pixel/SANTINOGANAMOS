@@ -4,7 +4,7 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15** (última entrada: #268)
+> **Última actualización: 2026-12-16** (última entrada: #269)
 - **#264g (decisión del owner, 2026-12-05):** en las plataformas SIN API de lo jugado (modo manual GANAMOS y mijoker) los Sorteos quedan sin poder habilitarse: `_sorteosOn()` devuelve siempre apagado con `PLATFORM_NO_STATS` y `POST /api/admin/features` rechaza prender `sorteos` (400). En modo girox sigue igual. El código de "sólo cargas" (#264b/c/d) queda sin uso, no se borró.
 - **#264f (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#264e (hallado por la prueba real con navegador en PAUTANUEVA):** con Sorteos APAGADO el botón "🏆 Sorteos" del menú ☰ se veía igual: la regla del menú `.main-menu .menu-item { display:flex !important }` pisaba el `display:none` en línea. Ahora el botón nace con `display:none !important` y `sorteos.js` lo muestra / esconde con `setProperty(..., 'important')`. SW v143.
@@ -75,6 +75,25 @@
 > invalidarlas.
 
 ---
+
+## Sesión 2026-12-16
+
+### 269. 👑 Niveles VIP — lectura PARCIAL del batch de stats (réplica #277 de BUFFALOGIROX, commits b63b6f4 + c743b03)
+
+**Problema (visto en BUFFALOGIROX):** el tick VIP pide el apostado en tandas de 100; `getPlayersStatsBatch` arma un request por KEY
+(master + uno por publicista) y **si un grupo fallaba, devolvía fallo para toda la tanda**. Las lecturas con key de publicista se cortan
+a los 20 s muy seguido ⇒ el progreso VIP de casi todos quedaba congelado días. Este repo tenía el mismo código (agrupa por key), así que
+el error aplica igual cuando corre en `PLATFORM_MODE=girox` (en manual / mijoker el VIP no lee de 1girox).
+**Arreglo (opt-in, solo VIP):**
+- `getPlayersStatsBatch(..., { partial:true, timeoutMs })`: sigue con los otros grupos y devuelve los que contestaron + `failed` /
+  `partial:true` (con `partial`, un `error` junto a `success:true` NO es fallo); si NINGÚN grupo contestó, fallo común. Sin `partial`
+  el contrato es el de siempre (reembolsos, sorteos, referidos: "falla un grupo ⇒ sin datos ⇒ no se paga de más").
+- `_request` acepta `timeoutMs` (por defecto `GIROX_TIMEOUT_MS`, 20 s).
+- `vipLevelService._statsOpts()` = `{ partial:true, retryable:false, timeoutMs: VIP_STATS_TIMEOUT_MS || 35000 }` en mes corriente y
+  meses pasados; una tanda parcial deja warn + `summary.errors += 1` y sigue. Lo cortado se reintenta en el próximo tick / sweep (un
+  mes pasado cortado no queda `closed`). Seguro con la plata: buckets con `$set` por usuario y acumulado con `$max` (a lo sumo se
+  DEMORA una suba, nunca se paga de más).
+- Test nuevo: `node scripts/test-vip-partial.js` (7 OK).
 
 ## Sesión 2026-12-15
 

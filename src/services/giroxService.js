@@ -343,7 +343,7 @@ function _parseRetryAfter(headers) {
  * @param {boolean} [opts.readOnly]     lectura pura → si iría por la master, puede firmarse
  *                                      con una key del pool de CONSULTAS (mismo agente)
  */
-async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false }) {
+async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false, timeoutMs = null }) {
   if (!isEnabled()) {
     logger.error('[girox] GIROX_API_URL / GIROX_API_KEY no configurados');
     return { ok: false, error: 'La plataforma no está configurada. Avisale al soporte.', code: 'not_configured', httpStatus: null };
@@ -391,7 +391,7 @@ async function _request({ method, path, body, label, retryable = true, username 
         url,
         data: body,
         headers: _headers(keyOverride),
-        timeout: TIMEOUT_MS,
+        timeout: (Number(timeoutMs) > 0 ? Number(timeoutMs) : TIMEOUT_MS), // VIP-PARCIAL: una lectura lenta puede pedir más espera (opt-in)
         proxy: false
       });
       return { ok: true, data: resp.data || {}, httpStatus: resp.status };
@@ -1546,6 +1546,9 @@ async function getPlayerStats(username, fromDate, toDate, label = 'stats', opts 
  * @param {string[]} usernames  1 a 100
  * @returns {{success, players:{[username]: stats}, notFound:string[]}} | {success:false,...}
  */
+// opts: retryable (false ⇒ una sola pasada) · timeoutMs (espera por request; default GIROX_TIMEOUT_MS) · partial (VIP-PARCIAL:
+// un grupo de key que falla NO tira a los demás; devuelve `success:true, partial:true, failed:[usernames], error` — con
+// `partial` un `error` junto a `success:true` NO es fallo; si ningún grupo contestó ⇒ `success:false`).
 async function getPlayersStatsBatch(usernames, fromDate, toDate, label = 'stats-batch', opts = {}) { // #240: opts.retryable=false ⇒ sin reintentos (una sola pasada de 20 s)
   const list = (Array.isArray(usernames) ? usernames : []).map((u) => String(u).trim()).filter(Boolean);
   if (list.length === 0) return { success: true, players: {}, notFound: [] };
@@ -1576,6 +1579,7 @@ async function getPlayersStatsBatch(usernames, fromDate, toDate, label = 'stats-
 
   const players = {};
   const notFound = [];
+  const failed = []; let lastErr = null; let okGroups = 0; // VIP-PARCIAL
   for (const [gk, groupList] of groups) {
     const r = await _request({
       method: 'post',
@@ -1585,12 +1589,22 @@ async function getPlayersStatsBatch(usernames, fromDate, toDate, label = 'stats-
       label: `${label}(${groupList.length} jugadores${gk ? ', key publicista' : ''}, ${from} → ${to})`,
       apiKey: gk || null,
       // Lectura pura: el grupo de la master puede ir por una key de consultas.
-      readOnly: !gk
+      readOnly: !gk,
+      timeoutMs: opts.timeoutMs || null
     });
 
     // Si UN grupo falla, falla todo el batch (mismo contrato de antes: el caller
     // trata el fallo como "sin datos" y no paga de más).
-    if (!r.ok) return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
+    // VIP-PARCIAL (réplica #277 de BUFFALOGIROX, 2026-12-16): con `opts.partial` (opt-in; HOY solo los niveles VIP, que escriben
+    // con $set y suben con $max) se sigue con los otros grupos y se devuelven los que contestaron + `failed` (usernames sin dato).
+    // Antes, un grupo de publicista que se cortaba tiraba también los datos de todos los demás de la tanda: el progreso
+    // VIP quedaba congelado días.
+    if (!r.ok) {
+      if (!opts.partial) return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
+      failed.push(...groupList); lastErr = r;
+      continue;
+    }
+    okGroups += 1;
 
     const d = r.data || {};
     for (const p of (Array.isArray(d.players) ? d.players : [])) {
@@ -1619,7 +1633,11 @@ async function getPlayersStatsBatch(usernames, fromDate, toDate, label = 'stats-
     for (const nf of (Array.isArray(d.not_found) ? d.not_found : [])) notFound.push(nf);
   }
 
-  return { success: true, players, notFound, from, to };
+  // VIP-PARCIAL: si NINGÚN grupo contestó, es un fallo común (mismo contrato de siempre).
+  if (opts.partial && failed.length && okGroups === 0) {
+    return { success: false, error: lastErr && lastErr.error, code: lastErr && lastErr.code, httpStatus: lastErr && lastErr.httpStatus, failed };
+  }
+  return { success: true, players, notFound, from, to, ...(failed.length ? { partial: true, failed, error: lastErr && lastErr.error } : {}) };
 }
 
 /**
