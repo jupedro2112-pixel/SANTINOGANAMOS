@@ -25766,7 +25766,7 @@ async function _pollPayingPayouts() {
     // #251: los pagos por Finpro se siguen hasta 24 h (no hay webhook que los cierre si el
     // callback se pierde, y un pago "en proceso" nunca se da por perdido sin consultarlo).
     const sinceFp = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const paying = await PendingPayout.find({ status: 'paying', $or: [{ createdAt: { $gte: since } }, { paidVia: 'finpro', updatedAt: { $gte: sinceFp } }] })
+    const paying = await PendingPayout.find({ status: 'paying', $or: [{ createdAt: { $gte: since } }, { lastSendAt: { $gte: since } }, { paidVia: 'finpro', updatedAt: { $gte: sinceFp } }] })
       .sort({ createdAt: -1 }).limit(40).lean();
     for (const p of paying) {
       if (p.paidVia === 'finpro') { // #251: processes/status → processes/{id}/result

@@ -399,6 +399,8 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   (`outKind:'unknown'`) dispara `_alertUnknownOutbound` (Telegram + "POSIBLE PAGO DOBLE" en el chat). Todo flujo nuevo que saque plata del
   banco tiene que mandar su `externalID` / dejar `payoutId` o `sweepId`, o va a alertar en falso. Un pago confirmado por Finpro manda
   `maybeSendFinproReceipt` (comprobante en texto con COELSA, `/sys_payout_receipt_finpro`).
+- **Dirección de aviso de hgcash (#273):** la decide `hgcashService.publicWebhookUrl` (siempre https pública o ninguna); no volver a mandar una armada con
+  `req.protocol`: hgcash rechaza el pago. Test: `node scripts/test-hgcash-webhook-url.js`.
 - **Pagos de retiros: candado anti pago doble (#253, réplica #219; incidente del 2026-11-20 en el gemelo, $2,4M):** la idempotencia del banco
   solo vale dentro de UNA cuenta. Todo camino que mande un retiro llama a `_payoutResendGuard(...)` antes de reclamarlo,
   `_payoutNoteSend(...)` justo antes del POST al banco y `_payoutNoteResult(...)` con la respuesta. En hgcash el token va EXPLÍCITO

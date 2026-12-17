@@ -78,6 +78,16 @@
 
 ## Sesión 2026-12-16
 
+### #273 hgcash rechazaba TODOS los retiros: `webhookUrl must be a public https URL` (2026-12-17)
+
+Desde el 17/12 hgcash contestaba 400 a cada retiro, con cualquier cuenta (TECNO SYNTRA y LOGISTICA). `/pay` y las bajadas armaban esa dirección con
+`req.protocol` + host del pedido. Las cuentas estaban bien cargadas. Ahora `hgcashService.publicWebhookUrl` manda la de `PUBLIC_BASE_URL` (https), o
+la del pedido si es https pública, o ninguna; si hgcash la rechaza SOLO por ese campo, un único reintento sin ella (mismo `externalID`). El poller de
+pagos mira también `lastSendAt` (un retiro viejo reintentado hoy no se seguía). Los rechazos no aparecían en los logs de AWS: `src/utils/logger.js` no
+escribe en consola en producción; ahora salen por `console.error`. Auditado. Test: `node scripts/test-hgcash-webhook-url.js`.
+- **Pendiente (ya existía, hallado por el auditor):** en las BAJADAS (`/api/admin/bank/sweeps`) un timeout / 5xx queda `failed` como si hgcash la
+  hubiera rechazado: si se repite, puede salir dos veces. Falta tratarlo como "sin confirmar", igual que en `/pay`.
+
 ### 👥 Registro compartido: lista de quiénes usan el mismo comprobante en varias apps (2026-12-17)
 
 Pedido del owner: ver quiénes son, SIN bloquear a nadie. Botón en la tarjeta del registro (🏛️ Bancos — Configuración), solo admin general:

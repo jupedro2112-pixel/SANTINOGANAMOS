@@ -72,6 +72,20 @@ async function getAccounts(withToken) {
   }
 }
 
+// #273 Dirección de aviso de un pago: hgcash rechaza el pago (400) si no es https pública. Antes salía del pedido del panel
+// (`http://…` detrás del balanceador). Manda PUBLIC_BASE_URL; si no hay una válida, va SIN webhookUrl: el estado igual llega
+// por el webhook de la cuenta y por el poller.
+function publicWebhookUrl(given) {
+  const base = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '').replace(/^http:/i, 'https:');
+  for (const c of [base && base + '/api/hgcash/webhook', given]) {
+    try {
+      const u = new URL(String(c || ''));
+      if (u.protocol === 'https:' && !u.port && !u.username && /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(u.hostname) && !/\.(local|internal|localhost)$/i.test(u.hostname)) return u.href;
+    } catch (_) {}
+  }
+  return null;
+}
+
 // Crea un pago saliente (cash-out). El destino debe ser un CBU/CVU de 22 dígitos.
 // `externalID` da idempotencia: si se reintenta con el mismo, hgcash devuelve 409
 // (Duplicate External ID) en vez de pagar dos veces.
@@ -92,16 +106,23 @@ async function createCashOut({ accountId, amount, toCBU, toName, toCUIT, concept
   }
   if (concept) body.concept = String(concept).slice(0, 500);
   if (externalID) body.externalID = String(externalID).slice(0, 100);
-  if (webhookUrl) body.webhookUrl = webhookUrl;
+  const hook = publicWebhookUrl(webhookUrl);
+  if (hook) body.webhookUrl = hook;
 
-  try {
-    const r = await axios.post(`${BASE}/transactions`, body, { headers: _headers(token), timeout: 30000 });
-    return { ok: true, data: r.data || {} };
-  } catch (e) {
-    const httpStatus = e.response && e.response.status;
-    const detail = e.response ? `HTTP ${httpStatus} ${JSON.stringify(e.response.data).slice(0, 250)}` : e.message;
-    logger.error(`[hgcash-pay] cash-out falló: ${detail}`);
-    return { ok: false, error: detail, httpStatus };
+  for (;;) {
+    try {
+      const r = await axios.post(`${BASE}/transactions`, body, { headers: _headers(token), timeout: 30000 });
+      return { ok: true, data: r.data || {} };
+    } catch (e) {
+      const httpStatus = e.response && e.response.status;
+      const det = e.response && e.response.data && e.response.data.details;
+      // Un 400 SOLO por webhookUrl es un rechazo de validación (no se creó nada): se manda UNA vez más sin ese dato opcional.
+      if (httpStatus === 400 && body.webhookUrl && Array.isArray(det) && det.length && det.every((d) => d && d.field === 'webhookUrl')) { console.warn(`[hgcash-pay] hgcash no aceptó webhookUrl=${body.webhookUrl} (ext=${body.externalID || '-'}): se manda sin ella`); delete body.webhookUrl; continue; }
+      const detail = e.response ? `HTTP ${httpStatus} ${JSON.stringify(e.response.data).slice(0, 250)}` : e.message;
+      logger.error(`[hgcash-pay] cash-out falló: ${detail}`);
+      console.error(`[hgcash-pay] cash-out falló ext=${body.externalID || '-'}: ${detail.replace(/\d{11,}/g, (m) => '…' + m.slice(-4))}`); // el logger de acá no sale por consola en producción
+      return { ok: false, error: detail, httpStatus };
+    }
   }
 }
 
@@ -174,4 +195,4 @@ async function fetchReceiptPdf(transactionId, token) {
   }
 }
 
-module.exports = { isEnabled, lookupAlias, getAccounts, createCashOut, getTransactionIdForRequest, getTransactionStatus, getReceiptUrl, fetchReceiptPdf, getToken, setTokenOverride, getTokenSource };
+module.exports = { publicWebhookUrl, isEnabled, lookupAlias, getAccounts, createCashOut, getTransactionIdForRequest, getTransactionStatus, getReceiptUrl, fetchReceiptPdf, getToken, setTokenOverride, getTokenSource };
