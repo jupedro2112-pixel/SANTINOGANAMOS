@@ -78,6 +78,12 @@
 
 ## Sesión 2026-12-16
 
+### 🔗 Registro compartido: avisa al llegar el comprobante si esa transferencia ya se cargó en otra app (2026-12-17)
+
+Prueba del owner: el mismo comprobante en PICAROJA (23:29) y en PAUTANUEVA (23:46), los dos en "frenar": la segunda no avisó y decía "cargá a
+mano". `_sharedReceiptCheck` solo miraba si el COMPROBANTE estaba anotado en otra app (los que llegaron antes de prender el registro no están).
+Ahora mira también la TRANSFERENCIA por su COELSA (`lookup`): "YA SE CARGÓ / está tomada en X". Solo avisa: el freno de la carga no cambió.
+
 ### 272c. 🔗 Registro compartido: detalles de la segunda auditoría
 
 - **GANAMOS manual:** si al registrar una que el registro ya había cerrado falla la base, conserva "ya cargada en…" y suma la duda: el reintento funciona.
