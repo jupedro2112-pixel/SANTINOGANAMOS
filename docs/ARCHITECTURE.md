@@ -2327,6 +2327,9 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 
 ## Registro compartido entre apps (#272, réplica #251 de AUTOREEMBOLSOSjygactivo) — APAGADO de fábrica
 
+**👥 Lista de repetidos (solo lectura):** `sharedLedger.event()` copia a `repeats` (TTL 180 días) los avisos de `REPEAT_KINDS`; `repeats()` los junta con
+`events` y `groupRepeats` une cuentas por comprobante. Ruta `GET /api/admin/shared-ledger/repeats`. No bloquea ni marca a nadie.
+
 `src/services/sharedLedger.js` (acceso a la base común, idéntico en todas las apps; ninguna función tira, contesta `{unavailable}`) + bloque
 `// ===== #251 REGISTRO COMPARTIDO` … `fin` de `server.js`. Segunda conexión de mongoose, perezosa, `BANK_SHARED_URI`.
 
